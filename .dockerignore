@@ -1,4 +1,13 @@
 __pycache__
 *.pyc
 data/
+backups/
 .git
+.github
+.vscode
+app/
+firmware/
+hardware/
+docs/
+tools/
+*.md
