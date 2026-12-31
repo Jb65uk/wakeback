@@ -1844,6 +1844,12 @@ async function flushSaves() {
   for (const [key, job] of [...unsaved]) {
     try {
       const r = await fetch(`/api/sessions/${job.day}/${job.what}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: job.body });
+      // refused, not unreachable (someone else's race or mark, or a value the server won't take): trying again can't help
+      if (r.status >= 400 && r.status < 500 && ![401, 408, 429].includes(r.status)) {
+        if (unsaved.get(key) === job) unsaved.delete(key);
+        toast(r.status === 403 ? "That one isn't yours to change, so it wasn't saved." : "WakeBack wouldn't take that change, so it wasn't saved.");
+        continue;
+      }
       if (!r.ok) throw new Error(r.status);
       if (unsaved.get(key) === job) unsaved.delete(key);    // a newer change may have arrived meanwhile; keep that one
       job.after && job.after();
