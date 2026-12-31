@@ -9,6 +9,9 @@ own puck ─► own phone (the app is a pocket dock) ─┐
 club pucks ─► dock Pi at the club ─────────────────┘        accounts · friends · events · venues
 ```
 
+(The lower branch is history: since 26 Oct there is no dock Pi and no WiFi in a puck. A puck talks to its owner's
+phone over Bluetooth, and the phone syncs to the server. See the 26 Oct section.)
+
 ## Decisions (27 Sep 2026)
 
 - **Accounts:** invite-only for now (you add people); can open up later without a rebuild.
@@ -45,6 +48,10 @@ club pucks ─► dock Pi at the club ──────────────
    Create an event, share a link/code, everyone adds their track; the server spots other WakeBack sailors at
    the same venue and time and offers to ask them; a feed of your and your friends' sailing.
 4. **Puck setup from the app** (with the firmware) — firmware side ✅ (24 Oct, `firmware/puck`); app + server TO DO
+   > **Superseded 26 Oct (see "Bluetooth only" below):** the WiFi parts of this stage — the puck's own
+   > `wakeback-puck-N` WiFi and setup page, the dock/hotspot name and password, uploading over WiFi, `X-Puck-Key` on
+   > check-ins and uploads — were never the shipped design and are gone. Set-up is over Bluetooth from the app; the
+   > key is proved by HMAC and never sent. The push button, auto-record and sleep notes still stand.
    The puck puts up its own WiFi `wakeback-puck-N` (first power-up, or hold the button 6 s) with a setup page:
    live numbers, calibration, the dock/hotspot WiFi name + password, puck number, auto-record, tracks, firmware
    update. It records by itself on movement-from-rest (no speed threshold), uploads to the dock or the app over
@@ -62,6 +69,8 @@ club pucks ─► dock Pi at the club ──────────────
 4b. **Firmware: calibrate itself, don't make the sailor do it** — ✅ in `firmware/puck` (which way up from gravity at
    rest; twist from the BNO085 compass vs GPS course while sailing straight; level = one tap on the page; mag
    status, orientation and twist reported in the check-in). Still to do: show it on the app's Dock page.
+   > **Superseded 26 Oct:** there is no check-in and no Dock page. The calibration itself stands; it is reported in
+   > the puck's Bluetooth `status` and shown on the puck's screen in the app, where "level" is now the one tap.
    - Which way up: gravity at rest → deck cradle or hanging under the thwart; flip heel/pitch signs to suit.
    - Mounting twist: compass heading (BNO085) minus GPS course while sailing straight, averaged → the angle the
      puck is turned from the bow; re-learnt each time it's locked in, so the lid can stop at any angle.
@@ -72,6 +81,10 @@ club pucks ─► dock Pi at the club ──────────────
    - Report all of it (orientation, twist, level, mag status) in the check-in so the app can show "puck 3 is
      under the thwart, calibrated" or warn when it isn't.
 5. **Firmware from the dashboard → app → puck** — puck side ✅; server + app TO DO
+   > **Superseded 26 Oct:** the puck no longer asks a dock for `/api/firmware/latest` over WiFi, and nothing is
+   > relayed by a pocket dock or pushed "on the hotspot". The app fetches the `puck-N` release from GitHub and pushes
+   > it over Bluetooth from the puck's screen; a new image is kept only once the app has authenticated with it (or it
+   > has run two minutes with its sensors alive). The rollback rule stands.
    CI (`build-firmware.yml`) publishes `puck.bin` + `firmware.json` on every release `puck-N`. The puck asks the dock
    for `GET /api/firmware/latest` → `{"version","url"}` once an hour and updates itself, with rollback (a new image
    is only kept after it checks in with a dock). To do: the server serves that from an /admin upload, the app's
@@ -190,3 +203,46 @@ After a read-through of the whole puck path. Rule for the firmware from here: ne
   = cards beside the map) until the button says otherwise. Cards on a phone open out on a tap. Speed and chart type
   are remembered. Stats & tools slides over the map in the cards view too (it used to be unreachable there). A
   browser on the club PC is unchanged apart from the names: B and F still work.
+
+## 31 Dec — review fixes (server, firmware, app 0.20.0, viewer)
+
+A read-through of the whole thing against the Bluetooth-only design turned up bugs in every part. This round fixes
+them. In plain English:
+
+- **Sails that could be lost.**
+  - A recording that never got a GPS fix never stopped; it does now.
+  - Auto-record used to need the puck to have rested somewhere first, so a puck switched on in a moving boat missed
+    the sail; it no longer does.
+  - One bad file on a puck blocked every track behind it from coming over; the rest now come over regardless.
+  - Demo mode swallowed real tracks: a puck pull or a phone recording made while the demo was on went into the demo
+    data and was wiped on leaving it. Real sailing now always goes to the real store.
+  - One corrupt byte in a puck's track lost everything after it; the rest of the track is now kept.
+  - In the app: imported tracks show on the Sails tab and sync straight away; a recording under 10 fixes is no
+    longer saved as a track nobody can replay; leaving Set up a puck half-way lets go of the puck; "Try the demo
+    meanwhile" no longer stops the wait for your account to be approved.
+- **Server security.**
+  - Uploads can no longer be steered to a path outside the session folder.
+  - The open puck check-in route is gone (nothing should be able to write to the server without signing in).
+  - One unreadable track no longer breaks the session list for everyone.
+  - Private sails no longer leak through the lists and totals other people see.
+  - Sign-in tokens now expire rather than working for ever.
+  - The lock-out through the password-guessing brake is fixed.
+- **Numbers.**
+  - **Distance** is counted in hops of at least one second, the same rule in the server, the app and the viewer.
+    Adding every point-to-point hop at 5–10 Hz counted GPS jitter as miles (the demo's 10 Hz pucks read 20 nm for a
+    5.4 nm sail). A 1 Hz track gives the same answer as before.
+  - **Wind is per session.** The viewer kept one wind direction for everything, so a session with no saved weather
+    was analysed with the last session's wind. A session now opens on the wind you set for it, else its saved
+    weather, else none (no tacks/gybes split, VMG or upwind/downwind numbers until it's set or fetched).
+  - **Long tracks load.** A track of about 125,000 points or more was skipped by the viewer ("Maximum call stack
+    size exceeded").
+  - Also in the viewer: Remove on a boat stays removed; a file that can't be read is reported once, not every 20 s;
+    the replay doesn't leap ahead after the screen was off, and nothing runs while the page is hidden; race and gun
+    times after midnight are kept; four boat cards fit a 1280×800 tablet.
+- **The dock clear-out.** The Dock page (`viewer/dock.html`), the `/dock` route on the server and in the app, the
+  Dock tab and puck badge in the viewer, the WiFi and fleet settings, the copy of the page in the APK and
+  `setup.ps1`'s leftovers from the WiFi set-up are all gone. README, BUILD.md and this file say Bluetooth where they
+  said WiFi.
+- **Still open:** asking for Android's notification permission before the first recording (13 and later hide the
+  "WakeBack is recording" notification without it; the recording itself carries on) needs a permissions plugin the
+  app doesn't have yet.
