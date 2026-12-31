@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
-import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +14,7 @@ import 'dock/pocket_dock.dart';
 import 'dock/store.dart';
 import 'dock/tiles.dart';
 import 'puck/puck_ble.dart';
+import 'puck/puck_pull.dart';
 import 'puck/puck_watcher.dart';
 import 'sync/server_sync.dart';
 import 'updates.dart';
@@ -22,13 +23,21 @@ import 'widgets/common.dart' show friendly;
 /// Your WakeBack server. Change in You → Advanced if you run your own.
 const String kDefaultServer = 'https://wakeback.bridgesolutions.uk';
 
+/// The loopback port the in-app viewer is served on (see AppState.init for why it's fixed).
+const int kViewerPort = 47873;
+
 class AppState extends ChangeNotifier {
   AppState._();
   static final AppState instance = AppState._();
 
   late final SharedPreferences _p;
   late Directory _docs;
+  /// What the app is showing: the demo's data while the demo is on, else [realStore].
   late DockStore store;
+
+  /// Your own sailing, always, whatever is showing. Tracks from a real puck and recordings made with this
+  /// phone go here even while the demo is on, so leaving the demo can't take them with it.
+  late DockStore realStore;
   late final PocketDock dock;
   late final TileCache tiles;
   late final DemoPucks demo;
@@ -42,18 +51,24 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     _p = await SharedPreferences.getInstance();
     _docs = await getApplicationDocumentsDirectory();
-    store = await _openStore(demoMode);
+    realStore = await _openStore(false);
+    store = demoMode ? await _openStore(true) : realStore;
     dock = PocketDock(store, _asset);
     tiles = TileCache(Directory('${_docs.path}/wakeback-tiles'));
     dock.tiles = tiles;
     dock.me = () => {'name': profileName, 'email': profileEmail};
-    dock.demoMode = () => demoMode;
-    dock.onUpload = tracksChanged; // a track just landed (demo pucks, the import page): the Sails tab reloads and it syncs
-    // the local server only serves the viewer inside the app now (pucks talk Bluetooth): loopback, any free port
-    await dock.start(port: 0, address: InternetAddress.loopbackIPv4);
+    dock.onUpload = tracksChanged; // a track just landed (demo pucks, the viewer's import): the Sails tab reloads and it syncs
+    // The local server only serves the viewer inside the app (pucks talk Bluetooth): loopback only. The same
+    // port every time, because the viewer keeps its settings in the WebView's localStorage and that is per
+    // address *and port*: a random port forgot them on every start. If another app has it, the next few; if
+    // all are taken, any free one (settings are then forgotten for that run only).
+    await dock.startOnOneOf([for (var i = 0; i < 5; i++) kViewerPort + i, 0], address: InternetAddress.loopbackIPv4);
     demo = DemoPucks(dock.localUrl);
     PuckBle.setKeys({for (final p in myPucks) p.puck: p.key});
-    watcher = PuckWatcher(store: () => store, enabled: () => !demoMode && myPucks.any((p) => p.key.isNotEmpty));
+    PuckPull.realStore = () => realStore; // a real puck's tracks never go into the demo's data
+    ServerSync.onSignedOut = _serverSignedUsOut;
+    watcher = PuckWatcher(store: () => realStore, enabled: () => !demoMode && myPucks.any((p) => p.key.isNotEmpty));
+    await Updates.instance.build(); // so an update that's already installed isn't offered from the first frame
     watcher.onPulled = (r, puck) {
       if (r.tracks > 0) tracksChanged();
     };
@@ -61,8 +76,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// Real data lives in wakeback/; the demo in its own folder so leaving the demo can wipe it cleanly.
+  Directory get _realDir => Directory('${_docs.path}/wakeback');
+  Directory get _demoDir => Directory('${_docs.path}/wakeback-demo');
+
   Future<DockStore> _openStore(bool demo) async {
-    final s = DockStore(Directory('${_docs.path}/${demo ? 'wakeback-demo' : 'wakeback'}'));
+    final s = DockStore(demo ? _demoDir : _realDir);
     await s.init();
     s.myPucks = myPucks.map((p) => p.puck).toSet();
     s.fleet = _fleet;
@@ -92,16 +110,37 @@ class AppState extends ChangeNotifier {
     final old = store;
     if (!on) demo.stop();
     await _p.setBool('demoMode', on);
-    store = await _openStore(on);
+    store = on ? await _openStore(true) : realStore;
     dock.store = store; // new requests go to the right data from here on
     notifyListeners();
-    if (!on) {
-      // leaving the demo: throw the demo data away once anything in flight on the old store has finished
+    if (!on && !identical(old, realStore) && old.data.path == _demoDir.path) {
+      // leaving the demo: throw the demo data away once anything in flight on the old store has finished.
+      // Only ever the demo's own folder; and a recording made with this phone that an older version of the
+      // app filed in there while the demo was on is moved to your own sailing first.
+      await _rescueFromDemo(old);
       await old.locked(() async {
-        final d = Directory('${_docs.path}/wakeback-demo');
+        final d = _demoDir;
         if (await d.exists()) await d.delete(recursive: true);
       });
+      tracksChanged();
     }
+  }
+
+  /// Phone recordings (phone_….csv) sitting in the demo's data are real sails: copy them to the real store.
+  /// (Demo tracks are puckN_… and Steve_phone.gpx; a real puck's can't be told from those, and no longer land here.)
+  Future<void> _rescueFromDemo(DockStore demoStore) async {
+    try {
+      for (final s in await demoStore.sessions()) {
+        for (final f in ((s['files'] as List?) ?? const []).map((e) => '$e')) {
+          if (!f.startsWith('phone_')) continue;
+          try {
+            final o = await demoStore.ownerOf('${s['id']}', f);
+            final bytes = await (await demoStore.trackFile('${s['id']}', f)).readAsBytes();
+            await realStore.upload(f, bytes, boat: '${o?['boat'] ?? ''}', skipSame: true);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   // ------------------------------------------------------------------ account
@@ -113,7 +152,7 @@ class AppState extends ChangeNotifier {
       u = u.substring(0, u.length - 1);
     }
     if (u.isNotEmpty && !u.startsWith('http://') && !u.startsWith('https://')) {
-      // the dock Pi / a PC on the LAN is plain http; a public server name gets https
+      // a PC on the LAN is plain http; a public server name gets https
       final host = u.split('/').first;
       final lan = RegExp(r'^\d{1,3}(\.\d{1,3}){3}(:\d+)?$').hasMatch(host) || host.contains('.local') || host.contains(':') || !host.contains('.');
       u = '${lan ? 'http' : 'https'}://$u';
@@ -151,10 +190,32 @@ class AppState extends ChangeNotifier {
     // your account is who owns what this phone records
     await _p.setString('profileName', user.name);
     await _p.setString('profileEmail', user.email);
-    store
-      ..ownerName = user.name
-      ..ownerEmail = user.email;
+    for (final s in _stores) {
+      s
+        ..ownerName = user.name
+        ..ownerEmail = user.email;
+    }
+    syncProblem = null;
+    syncStatus.value = 'idle';
+    _lastSync = 0;
     notifyListeners();
+  }
+
+  /// The real store, and the demo's too while it's showing: settings go on both.
+  List<DockStore> get _stores => identical(store, realStore) ? [realStore] : [realStore, store];
+
+  /// The server refused our sign-in on some call (the token ran out after long disuse, or the password was
+  /// changed on another device): sign out here so nothing keeps trying with it, and say so. A refusal of a
+  /// token we no longer use (signed in again since) is ignored.
+  void _serverSignedUsOut(String? usedToken) {
+    // a moment later, so whoever made the call hears its error first (the Sync page says "sign-in expired"
+    // by seeing us signed in before and out after)
+    Timer.run(() {
+      if (!signedIn || usedToken == null || usedToken != token) return;
+      syncProblem = 'Signed out: log in again';
+      syncStatus.value = 'error';
+      unawaited(signOut(tellServer: false));
+    });
   }
 
   Future<void> signOut({bool tellServer = true}) async {
@@ -162,7 +223,9 @@ class AppState extends ChangeNotifier {
     await _p.remove('token');
     await _p.remove('account');
     await _p.remove('profileEmail');
-    store.ownerEmail = '';
+    for (final s in _stores) {
+      s.ownerEmail = '';
+    }
     notifyListeners();
   }
 
@@ -192,10 +255,14 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------------ app updates
 
-  /// A newer build on GitHub than the one running, from the last check (kept until installed).
+  /// A newer build on GitHub than the one running, from the last check (kept until installed). Once that
+  /// build (or a newer one) is what's running, it's no longer an update: not offered again.
   AppUpdate? get pendingUpdate {
     try {
-      return AppUpdate.fromJson(jsonDecode(_p.getString('pendingUpdate') ?? 'null'));
+      final u = AppUpdate.fromJson(jsonDecode(_p.getString('pendingUpdate') ?? 'null'));
+      final running = Updates.instance.installedBuild;
+      if (u != null && running != null && running > 0 && u.build <= running) return null;
+      return u;
     } catch (_) {
       return null;
     }
@@ -203,6 +270,13 @@ class AppState extends ChangeNotifier {
 
   /// Ask GitHub, at most every 6 hours unless [force]. Returns the update, null if up to date; throws if offline.
   Future<AppUpdate?> checkForUpdate({bool force = false}) async {
+    // know which build is running first, so a remembered update that has since been installed is dropped
+    final running = await Updates.instance.build();
+    final kept = _p.getString('pendingUpdate');
+    if (kept != null && pendingUpdate == null && running > 0) {
+      await _p.remove('pendingUpdate');
+      notifyListeners();
+    }
     final last = _p.getInt('lastUpdateCheck') ?? 0;
     if (!force && DateTime.now().millisecondsSinceEpoch - last < 6 * 3600 * 1000) return pendingUpdate;
     final u = await Updates.instance.check();
@@ -229,12 +303,27 @@ class AppState extends ChangeNotifier {
   String get profileName => _p.getString('profileName') ?? '';
   set profileName(String v) {
     _p.setString('profileName', v.trim());
-    store.ownerName = v.trim();
+    for (final s in _stores) {
+      s.ownerName = v.trim();
+    }
   }
 
   String get profileEmail => _p.getString('profileEmail') ?? '';
 
-  /// Rows on the Dock page: one per puck set up from this phone, so one never seen still shows.
+  /// A few random letters and digits made once for this install. They go on the end of a phone recording's
+  /// file name, so two people who start recording in the same second at the same lake still get different files.
+  String get installTag {
+    var t = _p.getString('installTag') ?? '';
+    if (!RegExp(r'^[a-z0-9]{4}$').hasMatch(t)) {
+      const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+      final r = math.Random.secure();
+      t = [for (var i = 0; i < 4; i++) abc[r.nextInt(abc.length)]].join();
+      _p.setString('installTag', t);
+    }
+    return t;
+  }
+
+  /// The highest puck number set up from this phone (the viewer's puck list gets a row for each up to it).
   int get _fleet => myPucks.fold(0, (m, p) => p.puck > m ? p.puck : m);
 
   // ------------------------------------------------------------------ your pucks (set up from this app)
@@ -256,18 +345,22 @@ class AppState extends ChangeNotifier {
   Future<void> putMyPuck(MyPuck p) async {
     final l = myPucks.where((x) => x.puck != p.puck).toList()..add(p);
     await _p.setStringList('myPucks', l.map((x) => jsonEncode(x.toJson())).toList());
-    store
-      ..myPucks = l.map((x) => x.puck).toSet()
-      ..fleet = _fleet;
+    for (final s in _stores) {
+      s
+        ..myPucks = l.map((x) => x.puck).toSet()
+        ..fleet = _fleet;
+    }
     PuckBle.setKeys({for (final x in l) x.puck: x.key});
     notifyListeners();
   }
 
   Future<void> removeMyPuck(int puck) async {
     await _p.setStringList('myPucks', myPucks.where((x) => x.puck != puck).map((x) => jsonEncode(x.toJson())).toList());
-    store
-      ..myPucks = myPucks.map((x) => x.puck).toSet()
-      ..fleet = _fleet;
+    for (final s in _stores) {
+      s
+        ..myPucks = myPucks.map((x) => x.puck).toSet()
+        ..fleet = _fleet;
+    }
     PuckBle.setKeys({for (final x in myPucks) x.puck: x.key});
     notifyListeners();
   }
@@ -283,7 +376,9 @@ class AppState extends ChangeNotifier {
       if (t.isNotEmpty && !clean.contains(t) && clean.length < 12) clean.add(t.length > 40 ? t.substring(0, 40) : t);
     }
     await _p.setStringList('boats', clean);
-    store.defaultBoat = defaultBoat;
+    for (final s in _stores) {
+      s.defaultBoat = defaultBoat;
+    }
     notifyListeners();
   }
 
@@ -342,7 +437,7 @@ class AppState extends ChangeNotifier {
     _lastSync = now;
     syncStatus.value = 'syncing';
     try {
-      final r = await ServerSync(serverUrl, store, token: token).syncNew();
+      final r = await ServerSync(serverUrl, realStore, token: token).syncNew();
       syncWent(r);
       if (r.up + r.down > 0) notifyListeners();
       return r;

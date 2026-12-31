@@ -18,6 +18,76 @@ class WelcomeScreen extends StatefulWidget {
 
 enum _Page { welcome, login, signup, pending, forgot }
 
+/// Waiting for whoever runs the server to approve a new account: asks every 20 s, for up to half an hour, and
+/// signs in the moment the answer is yes. It lives outside the welcome screen so that "Try the demo meanwhile"
+/// can leave that screen and "you'll be signed in automatically" still comes true.
+class ApprovalWatch {
+  ApprovalWatch._();
+  static final ApprovalWatch instance = ApprovalWatch._();
+
+  Timer? _timer;
+  int _polls = 0;
+  String _email = '', _pass = ''; // in memory only, and only while waiting
+  Future<bool>? _asking;
+
+  /// The welcome screen, while it's up: told the moment the account is approved and signed in.
+  void Function(String name)? onApproved;
+
+  /// With no welcome screen to tell (you're in the demo): the name just signed in as, for the home screen to say
+  /// so once (it sets this back to null).
+  final ValueNotifier<String?> approved = ValueNotifier(null);
+
+  /// Half an hour went by without an answer: the regular asking has stopped ("Check now" still works).
+  final ValueNotifier<bool> gaveUp = ValueNotifier(false);
+
+  void start(String email, String pass) {
+    stop();
+    _email = email;
+    _pass = pass;
+    _timer = Timer.periodic(const Duration(seconds: 20), (t) {
+      if (++_polls > 90) {
+        t.cancel();
+        _timer = null;
+        gaveUp.value = true;
+        return;
+      }
+      check().then((_) {}, onError: (Object _) {}); // quiet: offline now is fine, it asks again in 20 s
+    });
+  }
+
+  /// Stop asking and forget who for.
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+    _polls = 0;
+    _email = '';
+    _pass = '';
+    gaveUp.value = false;
+  }
+
+  /// Ask now. True if the account is approved (and this phone is now signed in). Throws if the server can't be asked.
+  Future<bool> check() => _asking ??= _check().whenComplete(() {
+        _asking = null;
+      });
+
+  Future<bool> _check() async {
+    final email = _email, pass = _pass;
+    if (email.isEmpty) return false;
+    final r = await app.auth.checkApproved(email, pass);
+    if (r == null) return false;
+    if (_email != email) return false; // given up on (or another account asked for) while the answer was coming
+    stop();
+    await app.signedInAs(r.token!, r.user);
+    final tell = onApproved;
+    if (tell != null) {
+      tell(r.user.name);
+    } else {
+      approved.value = r.user.name;
+    }
+    return true;
+  }
+}
+
 class _WelcomeScreenState extends State<WelcomeScreen> {
   _Page _page = _Page.welcome;
   final _email = TextEditingController(), _name = TextEditingController(), _pass = TextEditingController();
@@ -26,19 +96,45 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
   late final _server = TextEditingController(text: app.serverUrl);
   bool _busy = false, _showServer = false, _hide = true;
   String? _err;
-  Timer? _poll;
+  bool _watching = false; // this screen set the approval watch going
+  bool _keepWatching = false; // leaving for the demo while waiting for approval: the asking carries on
+
+  ApprovalWatch get _watch => ApprovalWatch.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _watch.onApproved = _approved;
+    _watch.gaveUp.addListener(_onGaveUp);
+  }
 
   @override
   void dispose() {
-    _poll?.cancel();
+    _watch.gaveUp.removeListener(_onGaveUp);
+    if (_watch.onApproved == _approved) _watch.onApproved = null;
+    if (_watching && !_keepWatching) _watch.stop();
     for (final c in [_email, _name, _pass, _server, _code, _newPass]) {
       c.dispose();
     }
     super.dispose();
   }
 
+  void _onGaveUp() {
+    if (mounted && _watch.gaveUp.value) setState(() => _err = 'Still waiting — try again later');
+  }
+
+  /// The account was approved and this phone is signed in.
+  Future<void> _approved(String name) async {
+    if (!mounted) return;
+    toast(context, 'Approved! Welcome aboard, $name');
+    await _done();
+  }
+
   void _go(_Page p) {
-    _poll?.cancel();
+    if (p != _Page.pending && _watching) {
+      _watch.stop(); // stepped back from the waiting page: stop asking
+      _watching = false;
+    }
     setState(() {
       _page = p;
       _err = null;
@@ -70,6 +166,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         _go(_Page.pending);
         _startPolling();
       } else {
+        _watch.stop(); // signed in: an earlier wait for approval (left running behind the demo) is over
         await app.signedInAs(r.token!, r.user);
         if (mounted) toast(context, _page == _Page.signup ? 'Welcome aboard, ${r.user.name}' : 'Signed in as ${r.user.name}');
         await _done();
@@ -120,6 +217,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         _go(_Page.pending);
         _startPolling();
       } else {
+        _watch.stop();
         await app.signedInAs(r.token!, r.user);
         if (mounted) toast(context, 'Password changed. Signed in as ${r.user.name}');
         await _done();
@@ -130,37 +228,25 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     if (mounted) setState(() => _busy = false);
   }
 
-  /// Ask every 20 s whether the admin has approved the account, for up to half an hour.
+  /// Ask every 20 s whether the admin has approved the account, for up to half an hour (see [ApprovalWatch]).
   void _startPolling() {
-    _poll?.cancel();
-    var polls = 0;
-    _poll = Timer.periodic(const Duration(seconds: 20), (t) {
-      if (++polls > 90) {
-        t.cancel();
-        if (mounted) setState(() => _err = 'Still waiting — try again later');
-        return;
-      }
-      _checkApproved(quiet: true);
-    });
+    _watching = true;
+    _watch.start(_email.text.trim(), _pass.text);
   }
 
-  Future<void> _checkApproved({bool quiet = false}) async {
+  /// "Check now": ask this minute. A yes signs in and moves on through [_approved].
+  Future<void> _checkApproved() async {
     try {
-      final r = await app.auth.checkApproved(_email.text.trim(), _pass.text);
-      if (r != null) {
-        _poll?.cancel();
-        await app.signedInAs(r.token!, r.user);
-        if (mounted) toast(context, 'Approved! Welcome aboard, ${r.user.name}');
-        await _done();
-      } else if (!quiet && mounted) {
-        toast(context, 'Not approved yet');
-      }
+      final ok = await _watch.check();
+      if (!ok && mounted) toast(context, 'Not approved yet');
     } catch (e) {
-      if (!quiet && mounted) toast(context, friendly(e), error: true);
+      if (mounted) toast(context, friendly(e), error: true);
     }
   }
 
   Future<void> _tryDemo() async {
+    // from the waiting page, the asking carries on behind the demo: once approved you're signed in there and then
+    _keepWatching = _page == _Page.pending;
     await app.setDemoMode(true);
     await _done();
   }
@@ -168,26 +254,34 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
-    return Scaffold(
-      appBar: widget.fromSetup || _page != _Page.welcome
-          ? AppBar(
-              leading: BackButton(
-                  onPressed: () => _page == _Page.welcome
-                      ? Navigator.of(context).pop()
-                      : _go(_page == _Page.forgot ? _Page.login : _Page.welcome)))
-          : null,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: switch (_page) {
-                _Page.welcome => _welcome(t),
-                _Page.login || _Page.signup => _form(t),
-                _Page.pending => _pending(t),
-                _Page.forgot => _forgot(t),
-              },
+    // Android's back button does what the arrow at the top does: from log in / sign up / waiting it steps back to
+    // the welcome page, rather than closing the app (on first run there is nothing under this screen).
+    return PopScope(
+      canPop: _page == _Page.welcome,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _go(_page == _Page.forgot ? _Page.login : _Page.welcome);
+      },
+      child: Scaffold(
+        appBar: widget.fromSetup || _page != _Page.welcome
+            ? AppBar(
+                leading: BackButton(
+                    onPressed: () => _page == _Page.welcome
+                        ? Navigator.of(context).pop()
+                        : _go(_page == _Page.forgot ? _Page.login : _Page.welcome)))
+            : null,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: switch (_page) {
+                  _Page.welcome => _welcome(t),
+                  _Page.login || _Page.signup => _form(t),
+                  _Page.pending => _pending(t),
+                  _Page.forgot => _forgot(t),
+                },
+              ),
             ),
           ),
         ),
@@ -369,7 +463,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         Text('Waiting for approval', style: t.textTheme.headlineSmall, textAlign: TextAlign.center),
         const SizedBox(height: 8),
         Text('Your account (${_email.text.trim()}) has been requested. Once it\'s approved you\'ll be signed in automatically; '
-            'this screen checks every 20 seconds.',
+            'WakeBack checks every 20 seconds, and keeps checking while you try the demo (as long as the app stays open).',
             textAlign: TextAlign.center, style: t.textTheme.bodyMedium?.copyWith(color: t.colorScheme.onSurfaceVariant)),
         if (_err != null) ...[
           const SizedBox(height: 10),

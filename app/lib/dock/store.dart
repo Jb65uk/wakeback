@@ -3,6 +3,8 @@
 //
 // Layout (same as the dock):  <data>/sessions/<YYYY-MM-DD>_<venue>/<puckN_HHMMSS.csv | *.gpx | races.json | meta.json | crew.json | owners.json>
 //                             <data>/pucks.json, <data>/venues.json
+// Phone only (the server has no such thing): <data>/sync_state.json (what still has to be told to the server),
+// <data>/puck_ledger.json (tracks already pulled from a puck) and <data>/raw/ (puck files that didn't fully decode).
 // A session is a sailing date + venue. Each track has an owner (whose puck/phone sent it); who was in the
 // boat is crew.json, set from the viewer.
 import 'dart:async';
@@ -479,7 +481,10 @@ class DockStore {
   /// The boat you usually sail: goes on your own tracks as they land unless the upload names one.
   String defaultBoat = '';
 
-  Future<Map<String, dynamic>> upload(String filename, Uint8List bytes, {String puck = '', String ownerName = '', String ownerEmail = '', String boat = ''}) async {
+  /// With [skipSame], a track that is already here under that name (or its -2, -3…) with exactly these bytes
+  /// isn't filed again: the answer names the copy that's here and carries 'same': true.
+  Future<Map<String, dynamic>> upload(String filename, Uint8List bytes,
+      {String puck = '', String ownerName = '', String ownerEmail = '', String boat = '', bool skipSame = false}) async {
     var name = tidyName(filename);
     if (!isTrack(name)) {
       throw const DockError(400, 'That file isn\'t a GPX or CSV track. In your sailing app, look for "Export GPX".');
@@ -497,6 +502,9 @@ class DockStore {
       var dest = File('${dir.path}/$name');
       var n = 1;
       while (await dest.exists()) {
+        if (skipSame && await _sameBytes(dest, bytes)) {
+          return {'ok': true, 'session': day, 'file': baseName(dest.path), 'venue': vid, 'venue_name': venueName(vid, await venues()), 'same': true};
+        }
         n++;
         dest = File('${dir.path}/$base-$n$ext');
       }
@@ -504,6 +512,7 @@ class DockStore {
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(dest.path);
       final fname = baseName(dest.path);
+      await _syncEdit((st) => _stateMap(st, 'deleted').remove('$day/$fname') != null); // it's back: no longer "deleted here"
       final pm = _puckRe.firstMatch(fname);
       final pk = pm != null ? 'puck${int.parse(pm.group(1)!)}' : null;
       if (pk != null) {
@@ -549,6 +558,43 @@ class DockStore {
     });
   }
 
+  /// Does [f] hold exactly [bytes]?
+  static Future<bool> _sameBytes(File f, Uint8List bytes) async {
+    try {
+      if (await f.length() != bytes.length) return false;
+      final have = await f.readAsBytes();
+      for (var i = 0; i < bytes.length; i++) {
+        if (have[i] != bytes[i]) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Keep a puck's own file that didn't fully decode, as it came (<data>/raw/, which the viewer never lists),
+  /// so what the decoder couldn't read isn't lost when the puck's copy goes. Returns the name it was kept under.
+  Future<String> keepRaw(String filename, Uint8List bytes) {
+    final name = tidyName(filename);
+    return locked(() async {
+      final dir = Directory('${data.path}/raw');
+      await dir.create(recursive: true);
+      final dot = name.lastIndexOf('.');
+      final base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : '';
+      var dest = File('${dir.path}/$name');
+      var n = 1;
+      while (await dest.exists()) {
+        if (await _sameBytes(dest, bytes)) return baseName(dest.path); // already kept (the puck wouldn't delete it last time)
+        n++;
+        dest = File('${dir.path}/$base-$n$ext');
+      }
+      final tmp = File('${dir.path}/.incoming_$name');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(dest.path);
+      return baseName(dest.path);
+    });
+  }
+
   /// Put a track into a day exactly as named (used when syncing down from the server).
   Future<bool> putTrack(String day, String name, Uint8List bytes) async {
     if (!safeName.hasMatch(day) || !safeName.hasMatch(name) || !isTrack(name)) return false;
@@ -559,6 +605,7 @@ class DockStore {
       final tmp = File('${sessionsDir.path}/.incoming_$name');
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(f.path);
+      await _syncEdit((st) => _stateMap(st, 'deleted').remove('$day/$name') != null);
       return true;
     });
   }
@@ -587,6 +634,28 @@ class DockStore {
         to.putIfAbsent(toName, () => rec);
         await _writeJson(tf, to);
       }
+      // and the name on the boat, when it's filed under the track's own name (a phone's track; a puck's is under puckN)
+      if (toDay != day || toName != name) {
+        final cf = File('${dayDir(day).path}/crew.json');
+        final cj = await _readJson(cf);
+        if (cj is Map && cj.containsKey(name)) {
+          final who = cj.remove(name);
+          await _writeJson(cf, cj);
+          final tcf = File('${dayDir(toDay).path}/crew.json');
+          final tcj = await _readJson(tcf);
+          final tc = tcj is Map ? tcj.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
+          tc.putIfAbsent(toName, () => who);
+          await _writeJson(tcf, tc);
+        }
+      }
+      // so does anything still to be told to the server about it
+      await _syncEdit((st) {
+        final dirty = _stateMap(st, 'dirty');
+        final d = dirty.remove('$day/$name');
+        if (d == null) return false;
+        dirty.putIfAbsent('$toDay/$toName', () => d);
+        return true;
+      });
     });
   }
 
@@ -636,6 +705,18 @@ class DockStore {
       o.putIfAbsent('visibility', () => 'friends');
       m[file] = o;
       await _writeJson(f, m);
+      // my own track: the server has to hear about this. Sync keeps trying until it has (see ServerSync).
+      settingsTouched['$day/$file'] = DateTime.now().millisecondsSinceEpoch;
+      if (isTrack(file) && _isMine(o)) {
+        await _syncEdit((st) {
+          final dirty = _stateMap(st, 'dirty');
+          final keys = {...(dirty['$day/$file'] is List ? (dirty['$day/$file'] as List).map((e) => '$e') : const <String>[])};
+          if (vis == 'friends' || vis == 'private') keys.add('visibility');
+          if (hasBoat) keys.add('boat');
+          dirty['$day/$file'] = keys.toList()..sort();
+          return true;
+        });
+      }
       return {'name': pyStr(o['name'] ?? ''), 'visibility': pyStr(o['visibility']), if (pyStr(o['boat'] ?? '').isNotEmpty) 'boat': pyStr(o['boat'])};
     });
   }
@@ -844,17 +925,182 @@ class DockStore {
   }
 
   // ---- DELETE /api/sessions/<day>/<name>
+  /// The track goes, with its owner record, and is remembered as "deleted here" so sync doesn't bring it back.
   Future<void> deleteTrack(String day, String name) async {
     final f = await trackFile(day, name);
-    await f.delete();
+    await locked(() async {
+      final of = File('${dayDir(day).path}/owners.json');
+      final j = await _readJson(of);
+      final mine = _isMine(j is Map ? j[name] : null);
+      if (await f.exists()) await f.delete();
+      if (j is Map && j.containsKey(name)) {
+        j.remove(name);
+        await _writeJson(of, j);
+      }
+      await _syncEdit((st) {
+        _stateMap(st, 'deleted')['$day/$name'] = {'mine': mine, 't': DateTime.now().millisecondsSinceEpoch};
+        _stateMap(st, 'dirty').remove('$day/$name');
+        return true;
+      });
+    });
   }
 
-  /// Remove a whole session from this phone (tracks, course, crew, stats).
+  /// Remove a whole session from this phone (tracks, course, crew, stats). Its tracks are remembered as
+  /// "deleted here" so sync doesn't bring them back.
   Future<void> deleteSession(String day) => locked(() async {
         _checkDay(day);
         final d = dayDir(day);
-        if (await d.exists()) await d.delete(recursive: true);
+        if (!await d.exists()) return;
+        final files = await trackFiles(day);
+        final ow = await _readJson(File('${d.path}/owners.json'));
+        await d.delete(recursive: true);
+        await _syncEdit((st) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          for (final f in files) {
+            _stateMap(st, 'deleted')['$day/$f'] = {'mine': _isMine(ow is Map ? ow[f] : null), 't': now};
+            _stateMap(st, 'dirty').remove('$day/$f');
+          }
+          _stateMap(st, 'crew').remove(day);
+          return files.isNotEmpty;
+        });
       });
+
+  // ------------------------------------------------------------------ what sync still owes the server (phone only)
+  //
+  // sync_state.json: {scope, dirty: {"day/file": [visibility, boat]}, deleted: {"day/file": {mine, t}}, crew: {day: {...}}}
+  //   scope    which server + account the 'synced' flags in owners.json belong to
+  //   dirty    my tracks whose sharing/boat changed here and the server hasn't been told yet
+  //   deleted  tracks deleted on this phone: never fetched again; my own are deleted from the server too
+  //   crew     the names as they stood after the last sync of a day, to tell who changed what since
+
+  File get _syncFile => File('${data.path}/sync_state.json');
+
+  /// When a track's sharing or boat was last changed on this phone ("day/file" -> ms), while the app runs: a
+  /// sync that read the server's list before then mustn't judge the setting by it.
+  final Map<String, int> settingsTouched = {};
+
+  static Map<String, dynamic> _stateMap(Map<String, dynamic> st, String key) {
+    final v = st[key];
+    if (v is Map<String, dynamic>) return v;
+    final m = v is Map ? v.map((k, x) => MapEntry('$k', x)) : <String, dynamic>{};
+    st[key] = m;
+    return m;
+  }
+
+  /// Read sync_state.json. The first time (an app from before it existed), every track of mine that is private
+  /// here is taken as not yet told to the server: private wins until the server has confirmed it.
+  Future<Map<String, dynamic>> _syncLoad() async {
+    final j = await _readJson(_syncFile);
+    if (j is Map) return j.map((k, v) => MapEntry('$k', v));
+    final st = <String, dynamic>{};
+    final dirty = _stateMap(st, 'dirty');
+    for (final day in await _days()) {
+      final ow = await _readJson(File('${dayDir(day).path}/owners.json'));
+      if (ow is! Map) continue;
+      for (final e in ow.entries) {
+        final o = e.value;
+        if (o is Map && o['visibility'] == 'private' && _isMine(o) && isTrack('${e.key}')) dirty['$day/${e.key}'] = ['visibility'];
+      }
+    }
+    await _writeJson(_syncFile, st);
+    return st;
+  }
+
+  /// Change sync_state.json; [change] says whether it changed anything. Call inside `locked`.
+  Future<void> _syncEdit(bool Function(Map<String, dynamic> st) change) async {
+    final st = await _syncLoad();
+    if (change(st)) await _writeJson(_syncFile, st);
+  }
+
+  /// Everything sync still owes the server, as stored (see above). A copy: change it with the methods below.
+  Future<Map<String, dynamic>> syncState() => locked(_syncLoad);
+
+  /// Which of 'visibility' / 'boat' the server hasn't been told for this track of mine.
+  Future<Set<String>> dirtySettings(String day, String file) async {
+    final d = _stateMap(await syncState(), 'dirty')['$day/$file'];
+    return d is List ? d.map((e) => '$e').toSet() : <String>{};
+  }
+
+  /// The server has these settings now ([keys] null = all of them).
+  Future<void> clearDirty(String day, String file, [Iterable<String>? keys]) => locked(() => _syncEdit((st) {
+        final dirty = _stateMap(st, 'dirty');
+        final d = dirty['$day/$file'];
+        if (d is! List) return false;
+        final left = keys == null ? <String>[] : [for (final k in d) if (!keys.contains('$k')) '$k'];
+        if (left.isEmpty) {
+          dirty.remove('$day/$file');
+        } else {
+          dirty['$day/$file'] = left;
+        }
+        return true;
+      }));
+
+  /// Tracks deleted on this phone ("day/file" -> {mine}) that sync mustn't fetch again.
+  Future<Map<String, Map<String, dynamic>>> deletedHere() async {
+    final d = _stateMap(await syncState(), 'deleted');
+    return {for (final e in d.entries) e.key: e.value is Map ? (e.value as Map).map((k, v) => MapEntry('$k', v)) : <String, dynamic>{}};
+  }
+
+  /// The server no longer has these (or they're back on the phone): nothing left to remember.
+  Future<void> forgetDeleted(Iterable<String> keys) => locked(() => _syncEdit((st) {
+        final d = _stateMap(st, 'deleted');
+        var any = false;
+        for (final k in keys) {
+          if (d.remove(k) != null) any = true;
+        }
+        return any;
+      }));
+
+  /// The names for a day as they stood after its last sync (null: never synced).
+  Future<Map<String, dynamic>?> crewBase(String day) async {
+    final c = _stateMap(await syncState(), 'crew')[day];
+    return c is Map ? c.map((k, v) => MapEntry('$k', v)) : null;
+  }
+
+  Future<void> setCrewBase(String day, Map<String, dynamic> crew) => locked(() => _syncEdit((st) {
+        _stateMap(st, 'crew')[day] = crew;
+        return true;
+      }));
+
+  /// Sync is about to talk to this server as this account. A track's 'synced' flag means "that server has
+  /// had it": if the server or the account has changed since the flags were written they mean nothing, so they
+  /// are cleared (otherwise every earlier sail would look "deleted on another device" and never go up), and so
+  /// are the deletes and names remembered for the old one. Returns true if it changed.
+  Future<bool> useSyncScope(String scope) => locked(() async {
+        final st = await _syncLoad();
+        final was = st['scope'];
+        if (was == scope) return false;
+        if (was != null) {
+          for (final day in await _days()) {
+            final of = File('${dayDir(day).path}/owners.json');
+            final j = await _readJson(of);
+            if (j is! Map) continue;
+            var changed = false;
+            for (final o in j.values) {
+              if (o is Map && o.containsKey('synced')) {
+                o.remove('synced');
+                changed = true;
+              }
+            }
+            if (changed) await _writeJson(of, j);
+          }
+          st.remove('deleted');
+          st.remove('crew');
+        }
+        st['scope'] = scope;
+        await _writeJson(_syncFile, st);
+        return was != null;
+      });
+
+  // ------------------------------------------------------------------ tracks already pulled from a puck (phone only)
+
+  /// puck_ledger.json, as stored ({} if there isn't one). See PuckPull.
+  Future<Map<String, dynamic>> puckLedger() async {
+    final j = await _readJson(File('${data.path}/puck_ledger.json'));
+    return j is Map ? j.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
+  }
+
+  Future<void> savePuckLedger(Map<String, dynamic> ledger) => locked(() => _writeJson(File('${data.path}/puck_ledger.json'), ledger));
 
   // ---- meta / races / crew (raw, as stored)
   Future<Map<String, dynamic>> getMeta(String day) async {
@@ -1006,13 +1252,8 @@ class DockStore {
       m['puck$puckNo'] = r;
       await _writeJson(_pucksFile, m);
     });
-    final hold = holdRequests.remove(puckNo) != null;
-    return {'ok': true, 'time_ms': now, if (hold) 'hold': true};
+    return {'ok': true, 'time_ms': now};
   }
-
-  /// Pucks the app wants to talk to: their next check-in reply tells them to keep WiFi up for a while.
-  /// Set by a dock client, cleared when the puck has been told (one check-in). Unused on the phone now.
-  final Map<int, int> holdRequests = {};
 
   Future<String?> _lastSailor(String session, String? fname) async {
     final j = await _readJson(File('${dayDir(session).path}/crew.json'));

@@ -203,7 +203,7 @@ body.big #wxBig:not(:empty){display:flex;align-items:center;gap:8px}
 .tool .course,.tool .races,.tool .train{border-top:0;padding-top:0}
 .sugline{align-self:flex-start;text-align:left;background:var(--panel-2);border:1px solid var(--signal);border-radius:999px;padding:6px 12px;cursor:pointer;font-weight:600;font-size:13.5px}
 .sugline b{color:var(--signal)}
-body.inapp #dock>h2,body.inapp #venueChips,body.inapp #sessList,body.inapp header .sub,body.inapp header h1,body.inapp #tabs{display:none}
+body.inapp #dock>h2,body.inapp #venueChips,body.inapp #sessList,body.inapp header .sub,body.inapp header h1{display:none}
 body.inapp #dock{border:0;padding:0;margin:0}
 .foot summary{cursor:pointer;color:var(--ink);font-weight:600;font-size:14px}
 .foot p{margin:8px 0 0}
@@ -227,11 +227,6 @@ body.inapp #fs{display:none}   /* in the app, Replay always has the whole screen
 .savest.busy::before{background:var(--signal)}
 .savest.err{color:var(--signal);font-weight:600}.savest.err::before{background:var(--danger)}
 .savest button{margin-left:auto}
-#tabs{display:flex;gap:4px;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:3px;margin-bottom:14px}
-#tabs[hidden]{display:none}
-#tabs a{flex:1;text-align:center;padding:5px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-weight:600}
-#tabs a.on{background:var(--ink);color:var(--panel)}
-#dockWarn:not(:empty){display:inline-block;margin-left:6px;min-width:18px;padding:0 5px;border-radius:9px;background:var(--signal);color:var(--panel);font-size:12px;line-height:18px}
 #cards{display:none}
 /* with the boat cards up, the stats and tools slide in over the map from the left (a tablet opens on the cards,
    so they mustn't be out of reach) */
@@ -253,8 +248,10 @@ body.big #trailOnlyWrap{display:none}
 .card input.nm:hover,.card input.nm:focus{border-bottom-color:var(--line);outline:none}
 .card .top{display:flex;align-items:center;gap:8px}
 .card .pb{height:30px;min-width:44px;font-size:20px}
-.card .vals{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-top:8px}
-.card .v{font-family:var(--num);font-weight:600;font-size:36px;line-height:1;color:var(--c);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* three numbers to a row: two (2 + 1 wrapped) made each card so tall that a fourth boat fell off a 1280x800 tablet */
+.card .vals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;margin-top:8px}
+.card .vals>.wide{grid-column:span 2}   /* start and finish results are a few words, not a number */
+.card .v{font-family:var(--num);font-weight:600;font-size:30px;line-height:1;color:var(--c);font-variant-numeric:tabular-nums;white-space:nowrap}
 .card .v small{font-size:14px;font-weight:500;color:var(--muted);margin-left:2px}
 .card .l{color:var(--muted);font-size:12px;margin-top:2px}
 .spacer{flex:1}
@@ -338,7 +335,6 @@ body.big #trailOnlyWrap{display:none}
   <aside id="panel" aria-label="Boats and settings">
     <div id="sheetBar"><span></span><button class="btn primary" id="closePanel">Done</button></div>
     <header>
-      <nav id="tabs" hidden aria-label="Sections"><a href="/" class="on" aria-current="page">Replay</a><a href="/dock">Dock<span id="dockWarn"></span></a></nav>
       <h1>Wake<span>Back</span></h1>
       <p class="sub">Replay your sailing, side by side.</p>
       <p id="saveState" class="savest" role="status" aria-live="polite" hidden></p>
@@ -421,7 +417,7 @@ body.big #trailOnlyWrap{display:none}
       <p><b>Names:</b> puck numbers never change (P3 is always P3, always the same colour). Tap a name to say who had that puck today. It's saved for this session only.</p>
       <p><b>Races:</b> WakeBack works out the likely races from the tracks (boats milling about, then setting off together, then stopping) and offers them under Races: tick the ones that are right and Add selected, then nudge the times if you need to. Nothing is added until you say. Suggest races looks again; or add them by hand with start and end times. Everything follows the race you pick. With one track it's a rougher guess than with a fleet.</p>
       <p><b>Weather:</b> Get weather fetches the wind (direction, speed, gusts) for where and when you sailed, from Open-Meteo (free, needs internet once). It's saved with the day, sets the wind for each race, and shows live on the map and the big screen. Estimate or typing a direction still overrides it.</p>
-      <p><b>Wind:</b> type the direction it blows from, or press Estimate. You then get VMG, and tacks, gybes and mark roundings told apart.</p>
+      <p><b>Wind:</b> type the direction it blows from, or press Estimate. You then get VMG, and tacks, gybes and mark roundings told apart. Each session keeps its own wind: one with no wind set and no saved weather shows no wind-based numbers until you set it.</p>
       <p><b>Tacks & gybes:</b> tap it under a boat, filter, sort Worst first, tap one to jump the replay there. Loss is metres of VMG lost until the boat's back to 95% of its speed before.</p>
       <p><b>Course marks:</b> Add mark, tap the map where it was laid, drag to adjust. Tap a mark to rename it or set the side: red = leave to port, green = leave to starboard. Marks are per race; new races copy the last race's marks.</p>
       <p><b>Start and finish lines:</b> Add start line, tap the committee boat end, then the pin end. Drag either end to adjust. A line can be start, finish or both. Put in the gun time (or use the estimate) to get seconds late, distance back at the gun and OCS. The finish gives order and elapsed time. Tap a boat in the results to watch its start.</p>
@@ -519,7 +515,25 @@ const puckNum = b => b.puck ? +b.puck.replace(/\D/g, '') : null;
 const crewKey = b => b.puck || b.file || b.id;
 const badge = b => puckNum(b) ? `<span class="pb" style="--c:${b.color}">P${puckNum(b)}</span>` : `<span class="pb none">${b.file && /\.gpx$/i.test(b.file) ? 'GPX' : '—'}</span>`;
 const label = b => (puckNum(b) ? 'P' + puckNum(b) + ' ' : '') + b.name;
-try { const w = localStorage.getItem('wakeback-wind'); if (w !== null && w !== '') wind = +w; } catch {}
+// The wind belongs to the session on screen, never to the browser: one sail's wind must not be used for the next
+// sail's tacks, gybes and VMG. A session opens on the wind you set for it (kept on this device), else its saved
+// weather, else none: no wind-based numbers until it's typed, estimated or fetched.
+try { localStorage.removeItem('wakeback-wind'); } catch {}   // the old one-for-everything value
+function setWind(deg, src) {
+  wind = deg == null ? null : ((Math.round(+deg) % 360) + 360) % 360; windSrc = wind == null ? null : src;
+  const el = document.getElementById('wind'); if (el) el.value = wind == null ? '' : wind;
+}
+// remember (or, with nothing passed, forget) the wind set by hand for this session
+function saveWind(deg, src) {
+  const k = sessionKey(); if (!k) return;
+  try { if (deg == null) localStorage.removeItem('wakeback-wind-' + k); else localStorage.setItem('wakeback-wind-' + k, JSON.stringify({ dir: deg, src })); } catch {}
+}
+function sessionWind() {
+  setWind(null);
+  const k = sessionKey();
+  try { const w = k && JSON.parse(localStorage.getItem('wakeback-wind-' + k)); if (w && isFinite(w.dir)) { setWind(w.dir, w.src === 'est' ? 'est' : 'typed'); return; } } catch {}
+  if (meta.weather) applyWeatherWind();
+}
 
 // ---------- map ----------
 const map = L.map('map', { zoomControl: true }).setView([53.6503, -3.0102], 15);
@@ -648,7 +662,8 @@ function prepare(name, raw) {
   }
   const sorted = Array.from(sog).sort((x, y) => x - y);
   const p98 = sorted[Math.floor(n * 0.98)] || 0;
-  const absMax = a => a ? Math.max(5, Math.ceil(Math.max(...Array.from(a, Math.abs)) / 5) * 5) : 0;
+  // a loop, not Math.max(...a): spreading a long track (about 125,000 points) overflows the call stack
+  const absMax = a => { if (!a) return 0; let m = 0; for (let i = 0; i < a.length; i++) { const v = Math.abs(a[i]); if (v > m) m = v; } return Math.max(5, Math.ceil(m / 5) * 5); };
   return {
     id: Math.random().toString(36).slice(2), name, t, lat, lon, sog, cog, n, heel, pitch, hdg: hdgIn || cog,
     heelMax: absMax(heel), pitchMax: absMax(pitch), puck: null,
@@ -676,12 +691,27 @@ function setWindow(b) {
   b.i1 = r ? idxAt(b, r.end) : b.n - 1;
   b.wStart = b.t[b.i0]; b.wEnd = b.t[b.i1];
 }
+// ---- distance:begin (pure: only needs hav(); tools/test_race_suggest.mjs runs this block under node)
+// Metres sailed between points i0 and i1, added in hops of at least a second (the same rule as server/stats.py and
+// the app's stats.dart): point to point at 5-10 Hz, the GPS wobble between fixes was being counted as miles.
+function hopDistance(t, lat, lon, sog, i0, i1) {
+  let dist = 0;
+  for (let a = Math.max(1, i0) - 1, i = a + 1; i <= i1; i++) {
+    if (t[i] - t[a] < 1000) continue;                              // hop too short: keep the anchor
+    const dt = t[i] - t[a], d = hav(lat[a], lon[a], lat[i], lon[i]);
+    // a gap in the log (> 60 s) or a glitch (> ~80 kn between fixes) isn't sailing; moving is judged at the hop's end
+    if (dt <= 60000 && d / (dt / 1000) <= 40 && sog[i] > 0.5) dist += d;
+    a = i;                                                         // the anchor moves on whether or not the hop counted
+  }
+  return dist;
+}
+// ---- distance:end
 function computeDerived(b) {
   setWindow(b);
   const { t, sog, lat, lon, n, i0, i1 } = b;
   let dist = 0, sum = 0, cnt = 0, startMove = null; const vals = [];
+  dist = hopDistance(t, lat, lon, sog, i0, i1);
   for (let i = Math.max(1, i0); i <= i1; i++) {
-    if (sog[i] > 0.5) dist += hav(lat[i-1], lon[i-1], lat[i], lon[i]);
     if (sog[i] > 1) { sum += sog[i]; cnt++; }
     if (startMove === null && sog[i] > 1.5) startMove = t[i];
     vals.push(sog[i]);
@@ -854,9 +884,8 @@ function estimateWind() {
 $('#windEst').addEventListener('click', () => {
   const e = estimateWind();
   if (!e) return toast('Load some tracks first');
-  wind = e.wind; windSrc = 'est'; $('#wind').value = wind;
-  try { localStorage.setItem('wakeback-wind', wind); } catch {}
-  windCtl.update(); recomputeAll(); toast(`Wind estimated at ${String(wind).padStart(3, '0')}°, tacking through ${2 * e.angle}°. Adjust if it looks wrong.`, 5000);
+  setWind(e.wind, 'est'); saveWind(wind, 'est');
+  windCtl.update(); recomputeAll(); renderWx(); toast(`Wind estimated at ${String(wind).padStart(3, '0')}°, tacking through ${2 * e.angle}°. Adjust if it looks wrong.`, 5000);
 });
 // ---------- weather (Open-Meteo: free, no key) ----------
 // meta.weather = { src, lat, lon, got, pts: [[t_ms, dir_from_deg, speed_kn, gust_kn|null], ...] } — hourly, saved with the day.
@@ -887,8 +916,7 @@ function activeWindow() {
 }
 function applyWeatherWind() {
   const w = wxWindow(...activeWindow()); if (!w) return false;
-  wind = w.dir; windSrc = 'weather'; $('#wind').value = wind;
-  try { localStorage.setItem('wakeback-wind', wind); } catch {}
+  setWind(w.dir, 'weather');
   windCtl.update(); return true;
 }
 function renderWx() {
@@ -943,7 +971,7 @@ async function fetchWeather() {
   } finally { btn.disabled = false; btn.textContent = meta.weather ? 'Refresh weather' : 'Get weather'; }
 }
 $('#wxGet').addEventListener('click', fetchWeather);
-$('#wxBox').addEventListener('click', e => { if (e.target.id === 'wxUse' && applyWeatherWind()) { recomputeAll(); renderWx(); render(); toast('Wind set from the weather'); } });
+$('#wxBox').addEventListener('click', e => { if (e.target.id === 'wxUse' && applyWeatherWind()) { saveWind(null); recomputeAll(); renderWx(); render(); toast('Wind set from the weather'); } });
 
 // ---------- start & finish lines ----------
 // A = committee boat end, B = pin end. Work in metres around A.
@@ -1178,17 +1206,20 @@ function render() {
   $('#scrub').value = tMax > tMin ? Math.round((T - tMin) / (tMax - tMin) * 10000) : 0;
   drawChart();
 }
+let raf = 0;   // the replay's pending animation frame (0 = none), so there is only ever one loop
 function loop(now) {
-  if (!playing) return;
-  const dt = lastFrame ? now - lastFrame : 0; lastFrame = now;
+  raf = 0;
+  if (!playing || document.hidden) return;   // hidden: wait; coming back restarts it from this moment
+  // a long gap between frames (the tab was in the background, the phone was busy) is not replay time
+  const dt = lastFrame ? Math.min(250, now - lastFrame) : 0; lastFrame = now;
   T += dt * +$('#rate').value;
   if (T >= tMax) { if ($('#loop').checked) T = tMin; else { T = tMax; setPlaying(false); } }
   render();
-  requestAnimationFrame(loop);
+  if (playing && !raf) raf = requestAnimationFrame(loop);
 }
 function setPlaying(p) {
   playing = p; $('#play').textContent = p ? 'Pause' : 'Play';
-  if (p) { if (T >= tMax) T = tMin; lastFrame = 0; requestAnimationFrame(loop); }
+  if (p) { if (T >= tMax) T = tMin; lastFrame = 0; if (!raf && !document.hidden) raf = requestAnimationFrame(loop); }
   else render();   // paused: the exact readings for this moment
 }
 
@@ -1308,7 +1339,7 @@ function renderCards() {
     <div class="card${openCards.has(b.id) ? ' open' : ''}" data-card="${b.id}" style="--c:${b.color}">
       <div class="top">${badge(b)}<input class="nm" data-cname="${b.id}" value="${esc(b.name)}" list="sailors" aria-label="Who sailed ${puckNum(b) ? 'puck ' + puckNum(b) : 'this track'}"></div>
       ${boatSub(b) ? `<div class="csub">${esc(boatSub(b))}</div>` : ''}
-      <div class="vals">${[...fields].map(f => `<div><div class="v" data-cv="${b.id}:${f}">–</div><div class="l">${FIELDS.find(x => x[0] === f)[1]}</div></div>`).join('')}</div>
+      <div class="vals">${[...fields].map(f => `<div${f === 'start' || f === 'finish' ? ' class="wide"' : ''}><div class="v" data-cv="${b.id}:${f}">–</div><div class="l">${FIELDS.find(x => x[0] === f)[1]}</div></div>`).join('')}</div>
     </div>`).join('') || (boats.length ? '<div class="empty">No boats selected. Tick a boat in the list to show it here.</div>' : '');
   fitCardNames();
   // and again once the lettering has settled: a name measured before its font arrived (or gave up arriving, with
@@ -1395,7 +1426,16 @@ function sessionDate() { return boats.length ? new Date(Math.min(...boats.map(b 
 // open (two venues on one day stay apart), else the sailing date for files dropped straight in
 function sessionKey() { if (dock.session) return dock.session; const d = sessionDate(); return d ? d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') : null; }
 const hhmm = ms => { const d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-function msFromHHMM(v) { const d = sessionDate(); if (!d || !/^\d\d:\d\d$/.test(v)) return null; const [h, m] = v.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime(); }
+// A clock time typed for this session, as a moment. It goes on the day the sailing started; when the sailing ran
+// past midnight, a time from before the start that falls inside the session a day later means the next day
+// (it used to land a day early, and the edit was silently thrown away).
+function sessionTime(h, m, sec = 0) {
+  const d = sessionDate(); if (!d || !isFinite(h) || !isFinite(m)) return null;
+  const on = add => new Date(d.getFullYear(), d.getMonth(), d.getDate() + add, h, m, sec || 0).getTime();   // not +24 h: the clocks may change that night
+  const s0 = Math.floor(d.getTime() / 60000) * 60000, e0 = Math.max(...boats.map(b => b.end));
+  return on(0) < s0 && on(1) <= e0 + 3600000 ? on(1) : on(0);
+}
+function msFromHHMM(v) { if (!/^\d\d:\d\d$/.test(v)) return null; const [h, m] = v.split(':').map(Number); return sessionTime(h, m); }
 function saveRaces() {
   const k = sessionKey(); if (!k) return;
   try { localStorage.setItem('wakeback-races-' + k, JSON.stringify(races)); } catch {}
@@ -1610,12 +1650,13 @@ $('#raceAuto').addEventListener('click', () => {
 const markLayer = L.layerGroup().addTo(map);
 function markIcon(m) {
   return L.divIcon({ className: 'mark-ico', iconSize: [22, 22], iconAnchor: [11, 11],
-    html: `<div class="buoy ${m.side}"></div><span class="blabel">${esc(m.name)}</span>` });
+    html: `<div class="buoy ${esc(m.side)}"></div><span class="blabel">${esc(m.name)}</span>` });
 }
 function markPopup(m) {
-  return `<div class="mpop"><input data-mpn="${m.id}" value="${esc(m.name)}" aria-label="Mark name">
-    <div class="row2"><button data-mps="${m.id}" data-side="port" class="${m.side === 'port' ? 'on port' : ''}">Port (red)</button><button data-mps="${m.id}" data-side="stbd" class="${m.side === 'stbd' ? 'on stbd' : ''}">Stbd (green)</button></div>
-    <button class="del" data-mpd="${m.id}">Delete mark</button></div>`;
+  const id = esc(m.id);   // ids come back from saved data: never straight into the page
+  return `<div class="mpop"><input data-mpn="${id}" value="${esc(m.name)}" aria-label="Mark name">
+    <div class="row2"><button data-mps="${id}" data-side="port" class="${m.side === 'port' ? 'on port' : ''}">Port (red)</button><button data-mps="${id}" data-side="stbd" class="${m.side === 'stbd' ? 'on stbd' : ''}">Stbd (green)</button></div>
+    <button class="del" data-mpd="${id}">Delete mark</button></div>`;
 }
 const lineLayer = L.layerGroup().addTo(map);
 function endIcon(l, which) {
@@ -1636,8 +1677,8 @@ function renderLines() {
     }
   }
   $('#lineList').innerHTML = ls.map(l => `<div class="lrow"><span class="lsw" style="--k:${LINE_COL[l.kind]}"></span>
-    <select data-lk="${l.id}" aria-label="Line type">${Object.entries(LINE_LBL).map(([k, v]) => `<option value="${k}"${k === l.kind ? ' selected' : ''}>${v}</option>`).join('')}</select>
-    <div class="lx"><span>${lineGeom(l).len.toFixed(0)} m long</span><button class="lnk" data-lsw="${l.id}" title="On the map the square is the committee boat end, the circle is the pin">Swap ends</button><button class="rm" data-ld="${l.id}" style="margin-left:auto">Delete</button></div></div>`).join('');
+    <select data-lk="${esc(l.id)}" aria-label="Line type">${Object.entries(LINE_LBL).map(([k, v]) => `<option value="${k}"${k === l.kind ? ' selected' : ''}>${v}</option>`).join('')}</select>
+    <div class="lx"><span>${lineGeom(l).len.toFixed(0)} m long</span><button class="lnk" data-lsw="${esc(l.id)}" title="On the map the square is the committee boat end, the circle is the pin">Swap ends</button><button class="rm" data-ld="${esc(l.id)}" style="margin-left:auto">Delete</button></div></div>`).join('');
   const hasStart = ls.some(l => l.kind !== 'finish');
   $('#lineStart').style.display = hasStart ? 'none' : '';
   $('#lineFinish').style.display = ls.some(l => l.kind !== 'start') ? 'none' : '';
@@ -1685,8 +1726,9 @@ $('#lineList').addEventListener('click', e => {
 $('#gun').addEventListener('change', e => {
   const c = activeCourse(), v = e.target.value;
   if (!v) { delete c.gun; courseChanged(); return; }
-  const d = sessionDate(), [h, m, sec] = v.split(':').map(Number);
-  c.gun = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m, sec || 0).getTime();
+  const [h, m, sec] = v.split(':').map(Number), at = sessionTime(h, m, sec);
+  if (at == null) return;
+  c.gun = at;
   courseChanged();
 });
 $('#gunJump').addEventListener('click', () => { if (sfState && sfState.gun) { T = Math.max(tMin, sfState.gun - 60000); setPlaying(false); render(); } });
@@ -1712,9 +1754,9 @@ function renderMarks() {
   $('#courseHint').innerHTML = !boats.length ? 'Load a session first.'
     : ms.length || activeLines().length ? `Course for <b>${esc(where)}</b>. Drag anything on the map to move it. Red = leave to port, green = leave to starboard. Lines: square = committee boat, circle = pin.`
     : `Optional. Add the marks and a start and finish line to get roundings, start timing and finish order. Marks are set per race.`;
-  $('#markList').innerHTML = ms.map(m => `<div class="mrow"><span class="buoy ${m.side}"></span><input data-mn="${m.id}" value="${esc(m.name)}" aria-label="Mark name">
-    <div class="seg"><button data-ms="${m.id}" data-side="port" class="${m.side === 'port' ? 'on port' : ''}">Port</button><button data-ms="${m.id}" data-side="stbd" class="${m.side === 'stbd' ? 'on stbd' : ''}">Stbd</button></div>
-    <button class="rm" data-md="${m.id}">Delete</button></div>`).join('');
+  $('#markList').innerHTML = ms.map(m => `<div class="mrow"><span class="buoy ${esc(m.side)}"></span><input data-mn="${esc(m.id)}" value="${esc(m.name)}" aria-label="Mark name">
+    <div class="seg"><button data-ms="${esc(m.id)}" data-side="port" class="${m.side === 'port' ? 'on port' : ''}">Port</button><button data-ms="${esc(m.id)}" data-side="stbd" class="${m.side === 'stbd' ? 'on stbd' : ''}">Stbd</button></div>
+    <button class="rm" data-md="${esc(m.id)}">Delete</button></div>`).join('');
   $('#markAdd').textContent = addingMark ? 'Cancel' : 'Add mark';
   $('#markAdd').disabled = !boats.length;
   $('#markCopy').style.display = races.length && (ms.length || activeLines().length) ? '' : 'none';
@@ -1802,6 +1844,12 @@ async function flushSaves() {
   for (const [key, job] of [...unsaved]) {
     try {
       const r = await fetch(`/api/sessions/${job.day}/${job.what}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: job.body });
+      // refused, not unreachable (someone else's race or mark, or a value the server won't take): trying again can't help
+      if (r.status >= 400 && r.status < 500 && ![401, 408, 429].includes(r.status)) {
+        if (unsaved.get(key) === job) unsaved.delete(key);
+        toast(r.status === 403 ? "That one isn't yours to change, so it wasn't saved." : "WakeBack wouldn't take that change, so it wasn't saved.");
+        continue;
+      }
       if (!r.ok) throw new Error(r.status);
       if (unsaved.get(key) === job) unsaved.delete(key);    // a newer change may have arrived meanwhile; keep that one
       job.after && job.after();
@@ -1925,11 +1973,9 @@ $('#tkFilter').addEventListener('click', e => {
 $('#tkSort').addEventListener('change', e => { tkSort = e.target.value; renderTacks(); });
 $('#wind').addEventListener('change', e => {
   const v = e.target.value.trim();
-  wind = v === '' ? null : ((+v % 360) + 360) % 360;
-  windSrc = wind == null ? null : 'typed';
-  if (wind != null) e.target.value = wind;
-  try { localStorage.setItem('wakeback-wind', wind == null ? '' : wind); } catch {}
-  windCtl.update(); recomputeAll();
+  setWind(v === '' || !isFinite(+v) ? null : +v, 'typed');
+  saveWind(wind, 'typed');   // an emptied box forgets it
+  windCtl.update(); recomputeAll(); renderWx();
 });
 $('#focus').addEventListener('change', e => focusBoat(e.target.value));
 const windCtl = L.control({ position: 'topright' });
@@ -1948,9 +1994,8 @@ windCtl.update = () => {
   }
 };
 windCtl.addTo(map);
-if (wind != null) $('#wind').value = wind;
 
-// ---------- dock server (optional: only when served by server/app.py or the phone app) ----------
+// ---------- the server (optional: only when served by server/app.py or the phone app; "dock" is its old name in the code) ----------
 const dock = { on: false, session: null, list: [], owners: {}, sharing: {}, mine: null };
 let showFriends = true;
 try { showFriends = localStorage.getItem('wakeback-friends') !== '0'; } catch {}
@@ -2001,22 +2046,24 @@ async function dockInit() {
     if (!r.ok) return;
     dock.on = true;
     if (dock.accounts) document.body.classList.add('nodemo');   // real data: no demo button
-    $('#dock').classList.add('on'); $('#tabs').hidden = false;
-    const dockBadge = async () => {
-      try {
-        const pk = (await (await fetch('/api/pucks', { cache: 'no-store' })).json()).pucks;
-        const n = pk.filter(p => (p.docked && p.charging === 'not') || (p.battery_pct != null && p.battery_pct < 30 && p.charging !== 'full')).length;
-        $('#dockWarn').textContent = n ? n : ''; $('#dockWarn').title = n ? `${n} puck${n > 1 ? 's' : ''} need attention` : '';
-      } catch {}
-    };
-    dockBadge(); setInterval(dockBadge, 30000);
+    $('#dock').classList.add('on');
     loadSailors();
     renderSessions(await r.json());
     const want = new URLSearchParams(location.search).get('session');
     if (want) openSession(want);
-    setInterval(async () => {
-      try { const rr = await fetch('/api/sessions', { cache: 'no-store' }); if (rr.status === 401) { await needLogin(); return; } const list = await rr.json(); renderSessions(list); pickUpNewTracks(list); } catch {}
-    }, 20000);
+    // look for new sessions and tracks every 20 s, but only while the page is on show: a tab in the background
+    // (or the app with the screen off) asks nothing; it looks once, straight away, when it's brought back
+    let looking = false, lookTimer = null;
+    const look = async () => {
+      if (looking || document.hidden) return;
+      looking = true;
+      try { const rr = await fetch('/api/sessions', { cache: 'no-store' }); if (rr.status === 401) { await needLogin(); return; } const list = await rr.json(); renderSessions(list); pickUpNewTracks(list); } catch {} finally { looking = false; }
+    };
+    const lookOn = () => { if (!lookTimer) lookTimer = setInterval(look, 20000); };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { clearInterval(lookTimer); lookTimer = null; } else { look(); lookOn(); }
+    });
+    if (!document.hidden) lookOn();
   } catch {}
 }
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2047,7 +2094,7 @@ function renderSessions(list) {
   $('#sessList').innerHTML = shown.length
     ? shown.map(sx => `<button class="sess${sx.id === dock.session ? ' on' : ''}" data-sess="${esc(sx.id)}"><span><span class="d">${esc(sx.date ? niceDate(sx.date) : sx.id)}</span>${sx.venue_name ? `<br><span class="v">${esc(sx.venue_name)}</span>` : ''}</span><span class="n">${sx.count} track${sx.count === 1 ? '' : 's'}</span></button>`).join('')
       + (more ? `<div class="empty">${more} older — see the Sessions tab</div>` : '')
-    : '<div class="empty">No sessions yet. Put a puck on its pad, or add tracks.</div>';
+    : '<div class="empty">No sessions yet. Sync a sail from the WakeBack app, or add tracks.</div>';
   renderVenueBar();
 }
 $('#venueChips').addEventListener('click', e => {
@@ -2120,13 +2167,18 @@ $('#sessList').addEventListener('click', e => {
 window.wbOpenSession = id => openSession(id);
 // the app tells the page whether it's in demo mode (the Load demo button only belongs in the demo)
 window.wbSetDemo = on => document.body.classList.toggle('nodemo', !on || !!dock.accounts);
-// a phone upload (or a puck landing on the pad) for the session on screen: add it without a reload
+// a track that arrives (synced from someone's phone, or added in another window) for the session on screen:
+// add it without a reload
+// Files of the session on screen that the regular look for new tracks must leave alone: boats you took off the view
+// with Remove (it used to put them straight back), and files that wouldn't load (it used to say "Skipped…" again
+// every 20 s). Forgotten when another session is opened, or when the file is added again by hand.
+const skipFiles = new Set();
 let pulling = false;
 async function pickUpNewTracks(list) {
   if (!dock.session || pulling) return;
   const sx = list.find(x => x.id === dock.session); if (!sx) return;
   const have = new Set(boats.map(b => b.file));
-  const fresh = sx.files.filter(f => !have.has(f)); if (!fresh.length) return;
+  const fresh = sx.files.filter(f => !have.has(f) && !skipFiles.has(f)); if (!fresh.length) return;
   pulling = true;
   try {
     const keepT = T, keepRace = raceIdx;
@@ -2150,6 +2202,7 @@ async function dockUpload(files) {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       landed.add(j.session); lastReply = j;
+      skipFiles.delete(file.name); if (j.file) skipFiles.delete(j.file);   // added again on purpose: it may come back
     } catch (err) { toast(`Couldn't save ${file.name}: ${err.message}`, 5000); }
   }
   if (landed.size === 1 && lastReply) {
@@ -2190,7 +2243,7 @@ $('#boats').addEventListener('click', async e => {
   const v = e.target.closest('[data-vis]'), r = e.target.closest('[data-rm]'), an = e.target.closest('[data-an]');
   if (an) { focusBoat(an.dataset.an); openTool('t-tacks').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (v) { const b = boats.find(x => x.id === v.dataset.vis); b.visible = !b.visible; buildBoat(b); recomputeTimeline(); renderList(); renderCards(); render(); }
-  if (r) { const b = boats.find(x => x.id === r.dataset.rm); if (!confirm(`Remove ${label(b)} from the view? (The saved file is kept.)`)) return; clearLayers(b); boats = boats.filter(x => x !== b); recomputeTimeline(); renderList(); renderCards(); renderTacks(); render(); }
+  if (r) { const b = boats.find(x => x.id === r.dataset.rm); if (!confirm(`Remove ${label(b)} from the view? (The saved file is kept.)`)) return; clearLayers(b); boats = boats.filter(x => x !== b); if (dock.session && b.file) skipFiles.add(b.file); recomputeTimeline(); renderList(); renderCards(); renderTacks(); render(); }
 });
 $('#boats').addEventListener('change', e => { const n = e.target.closest('[data-name]'); if (n) renameBoat(n.dataset.name, n.value); });
 
@@ -2207,7 +2260,7 @@ async function addBoats(list) {
   rememberSailors(boats.map(b => b.name));
   await loadRaces();
   await loadMeta();
-  if (meta.weather) applyWeatherWind();
+  sessionWind();
   boats.forEach(computeDerived);
   computeStartFinish();
   renderMarks();
@@ -2234,7 +2287,7 @@ async function loadFiles(files, quiet) {
       b.file = f.name; b.fileName = name || fileName;
       if (pm) b.puck = 'puck' + +pm[1];
       ok.push(b);
-    } catch (err) { bad.push(`${f.name}: ${err.message}`); }
+    } catch (err) { bad.push(`${f.name}: ${err.message}`); if (dock.session) skipFiles.add(f.name); }   // said once, not on every look
   }
   if (ok.length) await addBoats(ok);
   if (bad.length) toast('Skipped ' + bad.join('; '), 6000);
@@ -2263,7 +2316,7 @@ $('#export').addEventListener('click', () => {
   a.download = `wakeback-${d}.gpx`; document.body.appendChild(a); a.click(); a.remove();
   toast('Downloaded ' + a.download);
 });
-$('#clear').addEventListener('click', () => { dock.session = null; boats.forEach(clearLayers); boats = []; colourIdx = 0; focusId = ''; tkSel = null; crew = {}; races = []; raceIdx = -1; meta = { marks: [], fixes: [], lines: [] }; setAdding(false); addingLine = null; sfState = null; renderWx(); setPlaying(false); recomputeTimeline(); renderList(); renderCards(); renderTacks(); renderRaces(); render(); });
+$('#clear').addEventListener('click', () => { dock.session = null; boats.forEach(clearLayers); boats = []; colourIdx = 0; focusId = ''; tkSel = null; crew = {}; races = []; raceIdx = -1; meta = { marks: [], fixes: [], lines: [] }; skipFiles.clear(); setWind(null); setAdding(false); addingLine = null; sfState = null; renderWx(); setPlaying(false); recomputeTimeline(); renderList(); renderCards(); renderTacks(); renderRaces(); render(); });
 $('#metric').addEventListener('change', drawChartBase);
 
 // ---------- controls ----------
@@ -2286,6 +2339,12 @@ document.querySelectorAll('.seg[data-opt]').forEach(seg => seg.addEventListener(
 }));
 $('#trailOnly').addEventListener('change', rebuildAll);
 $('#play').addEventListener('click', () => setPlaying(!playing));
+// Hidden (another tab, the screen off): the replay holds still instead of animating unseen, and carries on from the
+// same moment when the page is back.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = 0; }
+  else if (playing && !raf) { lastFrame = 0; raf = requestAnimationFrame(loop); }
+});
 $('#scrub').addEventListener('input', e => { T = tMin + (tMax - tMin) * e.target.value / 10000; render(); });
 $('#fit').addEventListener('click', fit);
 $('#togglePanel').addEventListener('click', () => $('#panel').classList.toggle('open'));
@@ -2352,10 +2411,10 @@ function demoLines() {
   ];
 }
 $('#demo').addEventListener('click', async () => {
-  if (wind == null) { wind = 25; $('#wind').value = 25; windCtl.update(); }
   $('#clear').click();
   await addBoats([simBoat('James 5154', 4.6, 11, 0, 12, 'puck1'), simBoat('Dave', 4.4, 23, 8, 5, 'puck2'), simBoat('Mike', 4.2, 37, -8, 24, 'puck3')]);
-  meta.marks = demoMarks(); meta.lines = demoLines(); saveMeta(); recomputeAll(); renderMarks();
+  if (wind == null) { setWind(25, 'typed'); windCtl.update(); }   // the wind the demo boats are sailing in
+  meta.marks = demoMarks(); meta.lines = demoLines(); saveMeta(); recomputeAll(); renderMarks(); renderWx();
   toast('Demo loaded: three Solos, three laps. Press Play; Boat cards shows each boat\'s numbers.');
 });
 

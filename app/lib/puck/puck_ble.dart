@@ -20,14 +20,10 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import 'puck_link.dart';
+import 'puck_types.dart';
 import 'wbt.dart';
 
-class PuckException implements Exception {
-  final String message;
-  const PuckException(this.message);
-  @override
-  String toString() => message;
-}
+export 'puck_types.dart';
 
 /// A puck seen in a scan: its number (from the name), signal strength, the device it was, and whose it looks
 /// to be (the owner hash from its advert matched against the keys this phone holds).
@@ -115,25 +111,7 @@ class PuckStatus {
   bool get isPuck => raw.containsKey('puck') && raw.containsKey('fw');
 }
 
-/// A track on the puck, from "tracks".
-class PuckTrack {
-  final String name;
-  final int bytes;
-  final bool open; // still being recorded: can't be pulled yet
-  const PuckTrack(this.name, this.bytes, this.open);
-}
-
-/// One track's bytes as they arrive. The caller keeps it, so a pull cut off by a dropped link carries on from
-/// where it stopped the next time the puck is in reach instead of starting that track again.
-class TrackBuffer {
-  final _b = BytesBuilder(copy: true);
-  int get length => _b.length;
-  void add(List<int> bytes) => _b.add(bytes);
-  Uint8List bytes() => _b.toBytes();
-  void clear() => _b.clear();
-}
-
-class PuckBle {
+class PuckBle implements TrackSource {
   static const _svc = '7a4e0001-9b9d-4a3f-8e1a-3c2b1d0a5f01';
   static const _cmd = '7a4e0002-9b9d-4a3f-8e1a-3c2b1d0a5f01';
   static const _rsp = '7a4e0003-9b9d-4a3f-8e1a-3c2b1d0a5f01';
@@ -223,7 +201,12 @@ class PuckBle {
     StreamSubscription<List<ScanResult>>? results;
     StreamSubscription<bool>? scanning;
     final seen = <String, int>{}; // device id -> last rssi reported, so the list isn't spammed
+    Timer? guard;
+    var stopped = false;
     Future<void> stop() async {
+      if (stopped) return; // once only: a second stopScan later could stop somebody else's scan
+      stopped = true;
+      guard?.cancel();
       await results?.cancel();
       await scanning?.cancel();
       try {
@@ -235,6 +218,7 @@ class PuckBle {
       onListen: () async {
         try {
           await _requireOn();
+          if (stopped) return; // the listener went away while we were asking
           results = FlutterBluePlus.onScanResults.listen((list) {
             for (final r in list) {
               final p = _asPuck(r);
@@ -254,10 +238,16 @@ class PuckBle {
             }
           });
           await FlutterBluePlus.startScan(timeout: timeout, withServices: [Guid(_svc)], androidUsesFineLocation: false);
+          if (stopped) {
+            // cancelled while the scan was starting: stop() ran before these existed
+            await results?.cancel();
+            await scanning?.cancel();
+            return;
+          }
           // belt and braces: whatever the phone's Bluetooth does, the scan is over a few seconds after its time
-          // (callers hold the link while they listen)
-          Timer(timeout + const Duration(seconds: 3), () async {
-            if (out.isClosed) return;
+          // (callers hold the link while they listen). stop() cancels it, so it can't fire into a later scan.
+          guard = Timer(timeout + const Duration(seconds: 3), () async {
+            if (stopped || out.isClosed) return;
             await stop();
             if (!out.isClosed) await out.close();
           });
@@ -290,14 +280,26 @@ class PuckBle {
   /// (setting a puck up again with a fresh key).
   static Future<PuckBle> connect(int puck, {Duration timeout = const Duration(seconds: 12), String? key}) async {
     await _requireOn();
-    PuckSeen? found;
+    // Two pucks nearby can have the same number (yours and a mate's). When this phone holds a key for the
+    // number, the one to connect to is the one whose advert carries that key's hash, or one with no key yet.
+    // The pairing window isn't in the advert, so a puck with that number and some other key is only settled
+    // for when the scan ends without a better one (it then says "not yours", or takes a key if its window is open).
+    final want = key ?? keys[puck];
+    final wantHash = want != null && want.isNotEmpty ? hashOf(want) : null;
+    PuckSeen? found, other;
     try {
-      found = await scan(timeout: timeout).firstWhere((p) => p.puck == puck);
-    } on StateError {
-      found = null; // the scan ended without it
+      await for (final p in scan(timeout: timeout)) {
+        if (p.puck != puck) continue;
+        if (wantHash == null || p.unpaired || p.ownerHash == wantHash || p.mine) {
+          found = p;
+          break;
+        }
+        other ??= p;
+      }
     } catch (e) {
       throw _readable(e, puck: puck);
     }
+    found ??= other;
     if (found == null) throw PuckException(_notFound(puck));
     return connectTo(found, key: key);
   }
@@ -310,6 +312,8 @@ class PuckBle {
     try {
       await FlutterBluePlus.stopScan();
     } catch (_) {}
+    await dropStrays(); // the caller holds the link, so anything still connected is a leftover
+    PuckBle? made;
     try {
       await dev.connect(timeout: const Duration(seconds: 15), mtu: 247);
       final services = await dev.discoverServices();
@@ -331,11 +335,13 @@ class PuckBle {
         await dev.disconnect();
         throw const PuckException('That puck\'s firmware is too old for this app (no track stream). Update it from the PC once, then it updates from here.');
       }
-      final b = PuckBle._(seen.puck, dev, cmd, rsp, ota, dat);
+      final b = made = PuckBle._(seen.puck, dev, cmd, rsp, ota, dat);
+      _live.add(b);
       await b._listen();
       await b._hello(key ?? keys[seen.puck] ?? keyForHash(seen.ownerHash));
       return b;
     } catch (e) {
+      await made?.disconnect();
       try {
         await dev.disconnect();
       } catch (_) {}
@@ -343,8 +349,20 @@ class PuckBle {
     }
   }
 
+  /// Connections that are open right now. Everyone connects while holding [link] and disconnects before
+  /// letting go, so one still here when the link is free was left behind (a screen closed mid-setup).
+  static final Set<PuckBle> _live = {};
+
+  /// Disconnect anything left connected. Only for whoever has just taken [link].
+  static Future<void> dropStrays() async {
+    for (final b in _live.toList()) {
+      await b.disconnect();
+    }
+  }
+
   // ---------------------------------------------------------------- one connection
 
+  @override
   final int puck;
   final BluetoothDevice _dev;
   final BluetoothCharacteristic _cmdC, _rspC, _otaC, _datC;
@@ -352,6 +370,8 @@ class PuckBle {
   StreamSubscription<BluetoothConnectionState>? _state;
   final _buf = <int>[];
   Completer<Map<String, dynamic>>? _waiting;
+  int _late = 0; // answers still owed to commands that gave up waiting: thrown away when they turn up
+  bool _droppedLate = false; // one was thrown away while the current command waited
   BytesBuilder? _sink; // where track bytes go while a "get" runs
   void Function(int)? _onData;
   PuckBle._(this.puck, this._dev, this._cmdC, this._rspC, this._otaC, this._datC);
@@ -369,6 +389,7 @@ class PuckBle {
     return mtu > 23 ? mtu - 3 : 20;
   }
 
+  @override
   bool get isConnected => _dev.isConnected;
 
   /// True while connected, then false when the link drops (the puck went to sleep, walked out of range…).
@@ -382,6 +403,12 @@ class PuckBle {
       if (nl < 0) return;
       final line = utf8.decode(_buf.sublist(0, nl), allowMalformed: true);
       _buf.removeRange(0, nl + 1);
+      if (_late > 0) {
+        // the answer to a command that timed out: not the answer to whatever is waiting now
+        _late--;
+        _droppedLate = true;
+        return;
+      }
       final w = _waiting;
       if (w == null || w.isCompleted) return;
       try {
@@ -480,9 +507,15 @@ class PuckBle {
     final w = _waiting = Completer<Map<String, dynamic>>();
     w.future.ignore(); // if the write itself fails first, a late error on this one has nobody listening: that's fine
     _buf.clear();
+    _droppedLate = false;
     try {
       await _cmdC.write(utf8.encode(line), timeout: math.max(5, math.min(120, timeout.inSeconds)));
-      final j = await w.future.timeout(timeout, onTimeout: () => throw const PuckException('The puck didn\'t answer. Is it still awake and close by?'));
+      final j = await w.future.timeout(timeout, onTimeout: () {
+        // Its answer may still turn up, and mustn't be taken for the next command's. (If a late answer was
+        // thrown away while this one waited, that was most likely this one's own: nothing more is owed.)
+        if (!_droppedLate) _late = math.min(_late + 1, 2);
+        throw const PuckException('The puck didn\'t answer. Is it still awake and close by?');
+      });
       if (j['ok'] == false) throw PuckException('${j['msg'] ?? 'The puck said no.'}');
       return j;
     } catch (e) {
@@ -546,6 +579,7 @@ class PuckBle {
   // ---------------------------------------------------------------- tracks
 
   /// The tracks on the puck.
+  @override
   Future<List<PuckTrack>> tracks() async {
     final j = await _authed('tracks');
     return [
@@ -559,6 +593,7 @@ class PuckBle {
   /// [into] holds what has arrived: pass the same one again after a dropped link and the pull carries on from
   /// there (once the puck has confirmed, by CRC, that those bytes are still what it holds). [progress] gets bytes
   /// so far and the total.
+  @override
   Future<Uint8List> getTrack(PuckTrack t, {TrackBuffer? into, void Function(int got, int total)? progress}) async {
     _needAuth();
     final buf = into ?? TrackBuffer();
@@ -610,7 +645,22 @@ class PuckBle {
     throw PuckException('Track ${t.name} didn\'t come over cleanly. Keep the phone next to the puck and try again.');
   }
 
+  /// CRC-32 of the whole track as the puck holds it (it works it out there; nothing is sent over). Null if
+  /// the puck can't say (firmware from before "crc"). Throws if the link has gone.
+  @override
+  Future<int?> crcOf(PuckTrack t) async {
+    _needAuth();
+    try {
+      final j = await command('crc ${t.name} ${t.bytes}', timeout: const Duration(seconds: 30));
+      return (j['crc'] as num?)?.toInt();
+    } on PuckException {
+      if (!isConnected) rethrow;
+      return null;
+    }
+  }
+
   /// The puck can delete it: the phone has it safely.
+  @override
   Future<void> done(String name) => _authed('done $name');
 
   /// Every track off the puck, fetched or not.
@@ -664,13 +714,21 @@ class PuckBle {
     throw const PuckException('The puck fell behind and didn\'t catch up. Try again with the phone right next to it.');
   }
 
+  /// Let go of the puck. Safe to call at any time and any number of times (connected or not, mid-command or
+  /// not): whatever was waiting for an answer fails there and then instead of sitting out its timeout.
   Future<void> disconnect() async {
-    await _notify?.cancel();
-    await _data?.cancel();
-    await _state?.cancel();
+    _live.remove(this);
+    final w = _waiting;
+    if (w != null && !w.isCompleted) w.completeError(const PuckException('Disconnected from the puck.'));
+    final n = _notify, d = _data, st = _state;
     _notify = null;
     _data = null;
     _state = null;
+    try {
+      await n?.cancel();
+      await d?.cancel();
+      await st?.cancel();
+    } catch (_) {}
     try {
       await _dev.disconnect();
     } catch (_) {}

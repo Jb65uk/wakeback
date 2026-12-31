@@ -44,11 +44,12 @@ Tools: soldering iron (IMU headers, two wires on the XIAO's battery pads, TP4056
 Every 5 seconds it prints a status line like (`q` pauses it):
 
 ```
-GPS 3D 14 sats 10 Hz +/-1.8 m | 3.21 kn 045 | heel +12.3 pitch  -1.0 twist 0 deck mag 2 | batt 3.98 V 78% off pad | wifi off | 0 track(s), 4.4 MB free
+GPS 3D 14 sats 10 Hz +/-1.8 m | 3.21 kn 045 | heel +12.3 pitch  -1.0 twist 0 deck mag 2 | batt 3.98 V 78% off pad | ble advertising | 0 track(s), 4.4 MB free
 ```
 
-On a USB lead the puck also puts up its setup WiFi `wakeback-puck-1` by itself: join it on your phone and open
-http://192.168.4.1/ for the live readings, level calibration and settings (see `firmware/puck/README.md`).
+There is no WiFi in the puck and no setup page: everything else is done from the WakeBack app over Bluetooth.
+With the puck awake, **You → Pucks → Set up a puck** in the app finds it; after that, tapping the puck there shows
+the live readings, level calibration and settings (see `firmware/puck/README.md`).
 
 ## Stage 1: the XIAO on its own
 
@@ -85,7 +86,7 @@ Solder the header pins onto the BNO085 first.
 | SDA | **D4** |
 | SCL | **D5** |
 
-Reset. **Check:** `IMU: found`. Put the breadboard flat, open the setup page on your phone and tap **Boat is level**. Heel and pitch read about 0.
+Reset. **Check:** `IMU: found`. Put the breadboard flat, open the puck in the WakeBack app (You → Pucks, tap it) and tap **Boat is level**. Heel and pitch read about 0.
 
 Now decide which way the puck will sit on the boat, and tip the board the way the boat heels **to starboard**: heel should go **positive**.
 - If heel goes negative: **Advanced → Heel sign is backwards** on the page.
@@ -105,7 +106,7 @@ D2 → one switch pin; the other switch pin → GND. If it has a ring LED: D9 �
 
 **Check:** tap it: recording starts (double blink), tap again: stops. Hold it 2 s: three quick blinks and the monitor says `Sleeping`, then the USB serial port vanishes (the XIAO is in deep sleep). Press it: it wakes and the monitor comes back. A very short knock on the button doesn't wake it. The ring LED copies the status LED; on the Qi pad it breathes while charging and goes solid when full.
 
-Left still for 30 minutes (off the pad, not recording) it sleeps by itself; untick *Switch itself off* on the setup page for bench work. While it's asleep the GPS is in backup mode and the IMU idle, but on this board nothing is actually powered down, so it draws a few milliamps asleep: a flat battery after a few days off the pad rather than weeks. Fine for a puck that lives on its pad.
+Left still for 30 minutes (off the pad, not recording) it sleeps by itself; turn *Switch itself off* off on the puck's screen in the app for bench work. While it's asleep the GPS is in backup mode and the IMU idle, but on this board nothing is actually powered down, so it draws a few milliamps asleep: a flat battery after a few days off the pad rather than weeks. Fine for a puck that lives on its pad.
 
 **Flashing a sleeping puck:** the USB port isn't there while it sleeps. Press the button first, then upload.
 
@@ -136,13 +137,13 @@ If the pad doesn't start: centre the coil, and try another pad. Some are fussy w
 
 1. Tap the button (or type `r`) to start recording.
 2. Unplug USB, put the breadboard in a food box, and go for a walk, a bike ride, or better, a sail. It records whenever it has a fix, and stops by itself after 10 minutes still (or tap again).
-3. Back home: hold the button 6 s for the setup WiFi (or plug in USB), join `wakeback-puck-1` on your phone, and **download** the track from the Tracks card on http://192.168.4.1/. Drop it on the viewer. Once the dock or the app is set up this step goes away: the puck uploads by itself.
+3. Back home: open WakeBack next to the puck (press its button if it's gone to sleep). **You → Pucks**, tap the puck, **Get its tracks**: the track comes over Bluetooth and lands on the Sails tab; tap it to replay. With the app left open it does this by itself within a minute or two.
 
-About 18 hours of sailing fits in the 4.4 MB track store (5 points a second while moving, about 12 bytes a point in the puck's compact format; it uploads as plain CSV).
+About 18 hours of sailing fits in the 4.4 MB track store (5 points a second while moving, about 12 bytes a point in the puck's compact format; the app turns it into plain CSV).
 
 ## Stage 8: on the boat
 
-It's been running the real firmware all along. Once the carrier board is in its case, set it up from the WakeBack app (or the setup page): the dock / phone hotspot WiFi name and password, and the puck number. From then on it records by itself when the boat moves off and uploads to the dock or your phone over WiFi. See `firmware/puck/README.md`.
+It's been running the real firmware all along. Once the carrier board is in its case, set it up from the WakeBack app (**You → Pucks → Set up a puck**, with the puck awake and the phone next to it): the puck number, and a key from your account that makes the puck yours. There is no WiFi name or password to give it. From then on it records by itself when the boat moves off, and its tracks come over Bluetooth to your phone whenever WakeBack is open nearby. See `firmware/puck/README.md`.
 
 ## What's not on the breadboard (yet)
 

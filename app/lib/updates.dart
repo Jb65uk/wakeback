@@ -39,6 +39,15 @@ class Updates {
     return '$_installedVersion (build $_installedBuild)';
   }
 
+  /// The build number that's running, once it's known (null until [build] or a check has run; 0 = couldn't tell).
+  int? get installedBuild => _installedBuild;
+
+  /// The build number that's running (0 if the phone won't say).
+  Future<int> build() async {
+    await _info();
+    return _installedBuild ?? 0;
+  }
+
   Future<void> _info() async {
     if (_installedBuild != null) return;
     try {
@@ -121,7 +130,7 @@ class Updates {
     return PuckFirmware(m?.group(1) ?? '${j['tag_name']}', bin, '${j['body'] ?? ''}'.trim());
   }
 
-  /// Fetch a puck.bin. Needs the internet, so do it before joining the puck's WiFi.
+  /// Fetch a puck.bin from GitHub (it's then sent to the puck over Bluetooth).
   Future<List<int>> downloadPuckFirmware(PuckFirmware f) async {
     http.Response r;
     try {
@@ -143,28 +152,42 @@ class Updates {
     final dir = await getTemporaryDirectory();
     final f = File('${dir.path}/WakeBack-${u.build}.apk');
     final req = http.Request('GET', Uri.parse(u.apkUrl))..headers['User-Agent'] = 'WakeBack-app';
-    http.StreamedResponse res;
-    try {
-      res = await http.Client().send(req).timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      throw Exception(_offline);
-    } on SocketException {
-      throw Exception(_offline);
-    } on http.ClientException {
-      throw Exception(_offline);
-    }
-    if (res.statusCode != 200) throw Exception('Download failed (HTTP ${res.statusCode})');
-    final total = res.contentLength ?? 0;
+    const stalled = 'The download stopped part-way (the connection went quiet). Try again on a steadier connection.';
+    final client = http.Client();
     var got = 0;
-    final sink = f.openWrite();
     try {
-      await for (final chunk in res.stream) {
-        sink.add(chunk);
-        got += chunk.length;
-        if (total > 0) progress?.call(got / total);
+      http.StreamedResponse res;
+      try {
+        res = await client.send(req).timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        throw Exception(_offline);
+      } on SocketException {
+        throw Exception(_offline);
+      } on http.ClientException {
+        throw Exception(_offline);
+      }
+      if (res.statusCode != 200) throw Exception('Download failed (HTTP ${res.statusCode})');
+      final total = res.contentLength ?? 0;
+      final sink = f.openWrite();
+      try {
+        // the 30 s above only covers the first reply: this gives up if the bytes themselves stop coming for
+        // 30 s, instead of leaving the progress bar stuck for ever
+        await for (final chunk in res.stream.timeout(const Duration(seconds: 30))) {
+          sink.add(chunk);
+          got += chunk.length;
+          if (total > 0) progress?.call(got / total);
+        }
+      } on TimeoutException {
+        throw Exception(stalled);
+      } on SocketException {
+        throw Exception(stalled);
+      } on http.ClientException {
+        throw Exception(stalled);
+      } finally {
+        await sink.close();
       }
     } finally {
-      await sink.close();
+      client.close(); // also drops a connection that stalled
     }
     if (got < 1000000) throw Exception('That download is too small to be the app');
     if (!Platform.isAndroid) return;

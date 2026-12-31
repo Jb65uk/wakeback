@@ -5,8 +5,8 @@
 #   .\setup.ps1 -Run       run on the phone or emulator (debug, hot reload with r)
 #   .\setup.ps1 -Build     release APK -> .\WakeBack.apk (send it to a mate)
 #
-# Every run copies the latest viewer (..\viewer\*.html) into the app, so the viewer
-# stays one file that the dock Pi and the app both use.
+# Every run copies the latest viewer (..\viewer\index.html) into the app, so the viewer
+# stays one file that the server and the app both use.
 #
 # If Windows blocks the script:  powershell -ExecutionPolicy Bypass -File .\setup.ps1
 param([switch]$Build, [switch]$Run, [switch]$Test)
@@ -19,10 +19,9 @@ if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
 }
 
 # ---- 1. latest viewer into the app
-foreach ($p in 'index.html', 'dock.html') {
-    $src = Join-Path $PSScriptRoot "..\viewer\$p"
-    if (Test-Path $src) { Copy-Item $src (Join-Path $PSScriptRoot "assets\web\$p") -Force }
-}
+$src = Join-Path $PSScriptRoot '..\viewer\index.html'
+if (Test-Path $src) { Copy-Item $src (Join-Path $PSScriptRoot 'assets\web\index.html') -Force }
+Remove-Item (Join-Path $PSScriptRoot 'assets\web\dock.html') -ErrorAction SilentlyContinue   # the Dock page is gone: don't ship an old copy
 Write-Host 'Viewer copied into the app.' -ForegroundColor DarkGray
 
 # ---- 2. Android project (only creates missing files; lib\ and pubspec are left alone)
@@ -33,7 +32,8 @@ if (-not (Test-Path 'android')) {
     Remove-Item 'test\widget_test.dart' -ErrorAction SilentlyContinue   # its sample test refers to a MyApp we don't have
 }
 
-# ---- 3. permissions: internet (server sync, map tiles) and plain http (the viewer talks to the phone's own dock)
+# ---- 3. permissions, the same set as the cloud build (.github\workflows\build-apk.yml): internet (server sync, map
+#         tiles), installing its own updates, and plain http (the viewer talks to the phone's own copy of the server)
 $manifest = Join-Path $PSScriptRoot 'android\app\src\main\AndroidManifest.xml'
 $m = [IO.File]::ReadAllText($manifest)
 $changed = $false
@@ -46,9 +46,9 @@ if ($m -notmatch 'android.permission.INTERNET') {
     $m = ([regex]'<manifest[^>]*>').Replace($m, { param($x) $x.Value + $perms }, 1)
     $changed = $true
 }
-# Set up a puck: joining the puck's setup WiFi from the app (android_src\MainActivity.kt, copied over the generated one)
-foreach ($perm in 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_LOCATION', 'WAKE_LOCK', 'POST_NOTIFICATIONS',
-                  'ACCESS_WIFI_STATE', 'CHANGE_WIFI_STATE', 'CHANGE_NETWORK_STATE') {
+# Installing an update the app has downloaded (the "Update available" card), and the Record tab: GPS with the screen
+# off, as a foreground service with a notification. (No WiFi permissions: pucks talk Bluetooth only.)
+foreach ($perm in 'REQUEST_INSTALL_PACKAGES', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_LOCATION', 'WAKE_LOCK', 'POST_NOTIFICATIONS') {
     if ($m -notmatch "android.permission.$perm`"") {
         $m = ([regex]'<manifest[^>]*>').Replace($m, { param($x) $x.Value + "`n    <uses-permission android:name=`"android.permission.$perm`" />" }, 1)
         $changed = $true
@@ -63,7 +63,6 @@ foreach ($ble in @(@('BLUETOOTH', ' android:maxSdkVersion="30"'), @('BLUETOOTH_A
         $changed = $true
     }
 }
-Copy-Item (Join-Path $PSScriptRoot 'android_src\MainActivity.kt') (Join-Path $PSScriptRoot 'android\app\src\main\kotlin\uk\bridgesolutions\wakeback\MainActivity.kt') -Force
 if ($m -notmatch 'usesCleartextTraffic') {
     $m = ([regex]'<application').Replace($m, '<application android:usesCleartextTraffic="true"', 1)
     $changed = $true

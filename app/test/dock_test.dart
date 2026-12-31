@@ -101,7 +101,8 @@ void main() {
     expect(body as String, contains('/viewer/leaflet.js'));
     expect(body, isNot(contains('cdnjs.cloudflare.com/ajax/libs/leaflet')));
     expect((await d.req('GET', '/viewer/leaflet.js')).$1, 200);
-    expect((await d.req('GET', '/dock')).$1, 200);
+    expect((await d.req('GET', '/dock')).$1, 404); // no Dock page on the phone any more
+    expect((await d.req('GET', '/viewer/dock.html')).$1, 404);
     expect((await d.req('GET', '/upload')).$1, 404); // phone-upload page removed
     expect((await d.req('GET', '/viewer/secret.txt')).$1, 404);
   });
@@ -220,7 +221,7 @@ void main() {
     expect(junk, {'fixes': [], 'lines': [], 'marks': []});
   });
 
-  test('puck check-ins drive the Dock page', () async {
+  test('demo puck check-ins show in the puck list; the Dock page and WiFi routes are gone', () async {
     final (s, j) = await d.req('POST', '/api/pucks/checkin',
         json: {'puck': 3, 'battery_mv': 4000, 'charging': 'charging', 'on_pad': true, 'free_kb': 12000, 'total_kb': 14336, 'fw': '0.3.1'});
     expect(s, 200);
@@ -242,10 +243,35 @@ void main() {
     d.store
       ..myPucks = const <int>{}
       ..ownerName = '';
-    final (_, st) = await d.req('GET', '/api/dock/status');
-    expect(st['can_manage_wifi'], false);
-    expect(st['phone'], true);
     expect((await d.req('GET', '/api/hello')).$2['dock'], 'wakeback');
+    expect((j as Map).containsKey('hold'), false);
+    expect((await d.req('POST', '/api/pucks/3/hold')).$1, 404);
+    expect((await d.req('GET', '/api/dock/status')).$1, 404);
+    expect((await d.req('GET', '/api/wifi/scan')).$1, 404);
+    expect((await d.req('POST', '/api/wifi/connect', json: {'ssid': 'x'})).$1, 404);
+  });
+
+  test('the viewer\'s server starts on one of the ports it is offered', () async {
+    final other = PocketDock(d.store, diskAssets);
+    final taken = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    try {
+      // the first choice is in use by something else: whichever port it ends up on, it's up and answering
+      await other.startOnOneOf([taken.port, 0]);
+      expect(other.port, greaterThan(0));
+      if (other.port != taken.port) {
+        final c = HttpClient();
+        try {
+          final r = await (await c.getUrl(Uri.parse('${other.localUrl}/api/hello'))).close();
+          expect(r.statusCode, 200);
+          await r.drain<void>();
+        } finally {
+          c.close(force: true);
+        }
+      }
+    } finally {
+      await other.stop();
+      await taken.close();
+    }
   });
 
   // fixed tracks so the answers can be checked against server/app.py word for word
@@ -284,8 +310,6 @@ void main() {
     expect(mv, {'session': '2026-09-23_southport-sc'});
     expect((await d.req('POST', '/api/sessions/2026-09-20_southport-sc/move', json: {'venue': 'nope'})).$1, 400);
     expect((await d.req('GET', '/api/sessions/2026-09-23_southport-sc/crew')).$2, {'Mate.csv': 'Dave'});
-    final (_, st) = await d.req('GET', '/api/dock/status');
-    expect(st['phone'], true);
     expect((await d.req('GET', '/api/qr/wifi.svg')).$1, 404); // phone-upload QR page is gone
   });
 
@@ -311,15 +335,17 @@ void main() {
   });
 
   test('stats and league match server/stats.py to the decimal', () async {
-    // expected values come from running server/stats.py on the same two fixture files
+    // expected values come from running server/stats.py on the same two fixture files (distance by the
+    // one-second-hop rule: the 10 Hz puck fixture reads 0.186 nm, not the 0.191 every 0.1 s hop added up to;
+    // the 1 Hz phone one is unchanged)
     final puck = await File('test/fixtures/stats_puck.csv').readAsString();
     final gpx = await File('test/fixtures/stats_phone.gpx').readAsString();
-    expect(computeStats(puck, 'x.csv'), {'points': 1800, 'start_ms': 1789900200000, 'end_ms': 1789900499900, 'dist_nm': 0.191, 'max_kn': 7.38, 'avg_kn': 4.24, 'moving_s': 147, 'max_heel': 12.0, 'capsizes': 0});
+    expect(computeStats(puck, 'x.csv'), {'points': 1800, 'start_ms': 1789900200000, 'end_ms': 1789900499900, 'dist_nm': 0.186, 'max_kn': 7.38, 'avg_kn': 4.24, 'moving_s': 147, 'max_heel': 12.0, 'capsizes': 0});
     expect(computeStats(gpx, 'x.gpx'), {'points': 400, 'start_ms': 1789900200000, 'end_ms': 1789900599000, 'dist_nm': 0.377, 'max_kn': 4.06, 'avg_kn': 3.98, 'moving_s': 339});
     expect(computeStats('t_ms,lat,lon\n1,2,3\n', 'x.csv'), isNull);
     // with the day's weather (wind from 000 at 12 kn): upwind / downwind / VMG, same as stats.py
     final wx = {'pts': [for (var h = -1; h < 3; h++) [1789900200000 + h * 3600000, 0.0, 12.0, null]], 'got': 5};
-    expect(computeStats(puck, 'x.csv', wx), {'points': 1800, 'start_ms': 1789900200000, 'end_ms': 1789900499900, 'dist_nm': 0.191, 'max_kn': 7.38, 'avg_kn': 4.24, 'moving_s': 147,
+    expect(computeStats(puck, 'x.csv', wx), {'points': 1800, 'start_ms': 1789900200000, 'end_ms': 1789900499900, 'dist_nm': 0.186, 'max_kn': 7.38, 'avg_kn': 4.24, 'moving_s': 147,
       'max_heel': 12.0, 'capsizes': 0, 'wind_kn': 12.0, 'up_kn': 1.7, 'down_kn': 5.5, 'vmg_kn': 1.19});
     expect(computeStats(gpx, 'x.gpx', wx), {'points': 400, 'start_ms': 1789900200000, 'end_ms': 1789900599000, 'dist_nm': 0.377, 'max_kn': 4.06, 'avg_kn': 3.98, 'moving_s': 339,
       'wind_kn': 12.0, 'up_kn': 3.98, 'vmg_kn': 2.83});
@@ -338,7 +364,7 @@ void main() {
     await d.upload('Steve_phone.gpx', gpx, fields: {'owner_name': 'Steve', 'owner_email': 'steve@x.com'});
     final s = ((await d.req('GET', '/api/sessions')).$2 as List).single;
     expect(s['id'], '2026-09-20_southport-sc');
-    expect(s['stats']['puck1_103000.csv']['dist_nm'], 0.191);
+    expect(s['stats']['puck1_103000.csv']['dist_nm'], 0.186);
     expect(s['stats']['Steve_phone.gpx']['moving_s'], 339);
     expect(await File('${d.dir.path}/sessions/2026-09-20_southport-sc/stats.json').exists(), isTrue); // cached
 
@@ -356,7 +382,7 @@ void main() {
       'period': 'all', 'boats': [], 'boat': '', 'sessions': 1, 'tracks': 1, 'dist_nm': 0.19, 'moving_h': 0.04,
       'max_kn': 7.38, 'max_track': {...ref, 'file': 'puck1_103000.csv'},
       'avg_kn': 4.24, 'best_avg_kn': 4.24, 'best_avg_track': {...ref, 'file': 'puck1_103000.csv'},
-      'longest_nm': 0.191, 'longest_track': {...ref, 'file': 'puck1_103000.csv'},
+      'longest_nm': 0.186, 'longest_track': {...ref, 'file': 'puck1_103000.csv'},
       'venues': 1, 'favourite_venue': 'Southport SC (Marine Lake)', 'first_date': '2026-09-20', 'last_date': '2026-09-20',
       'by_month': [{'month': '2026-09', 'dist_nm': 0.19, 'sessions': 1, 'moving_s': 147}],
       'wind': [], 'max_heel': 12.0, 'heel_track': {...ref, 'file': 'puck1_103000.csv'}, 'capsizes': 0,
@@ -381,7 +407,7 @@ void main() {
     final (_, lg) = await d.req('GET', '/api/league');
     expect(lg['people'], [
       {'name': 'Steve', 'me': false, 'sessions': 1, 'dist_nm': 0.38, 'moving_h': 0.09, 'max_kn': 4.06, 'avg_kn': 3.98, 'best_avg_kn': 3.98, 'longest_nm': 0.377},
-      {'name': 'James', 'me': true, 'sessions': 1, 'dist_nm': 0.19, 'moving_h': 0.04, 'max_kn': 7.38, 'avg_kn': 4.24, 'best_avg_kn': 4.24, 'longest_nm': 0.191},
+      {'name': 'James', 'me': true, 'sessions': 1, 'dist_nm': 0.19, 'moving_h': 0.04, 'max_kn': 7.38, 'avg_kn': 4.24, 'best_avg_kn': 4.24, 'longest_nm': 0.186},
     ]);
     // a period that starts after the sailing: nothing
     expect(periodStart('month', now: DateTime.utc(2026, 9, 15)), 1788220800000);
@@ -651,6 +677,191 @@ void main() {
     // back out after lunch: two sails
     expect(sailTimes([st(at(14, 5), at(15, 40)), st(at(10, 30), at(12, 16))]), '10:30–12:16, 14:05–15:40');
     expect(sailTimes([{'points': 3}]), '');
+  });
+
+  /// Three docks signed in as the same person: this phone (d), their tablet, and the server.
+  Future<(Dock, Dock)> sameAccount() async {
+    final server = Dock(), tablet = Dock();
+    await server.start();
+    await tablet.start();
+    for (final s in [d.store, tablet.store, server.store]) {
+      s.ownerName = 'James';
+    }
+    return (server, tablet);
+  }
+
+  List<dynamic> filesOn(dynamic sessions) => (sessions as List).isEmpty ? [] : sessions.single['files'] as List;
+
+  test('sync: sharing changed here but never sent goes up at the next sync; a change made elsewhere comes down', () async {
+    final (server, tablet) = await sameAccount();
+    try {
+      const day = '2026-09-20_southport-sc', f = 'phone_103000.csv';
+      await d.upload(f, shortCsv(DateTime.utc(2026, 9, 20, 10, 30), seed: 1));
+      final phone = ServerSync(server.url, d.store), tab = ServerSync(server.url, tablet.store);
+      await phone.syncNew();
+      await tab.syncNew();
+
+      // made private on the phone while the server couldn't be reached: the push at the time never happened
+      await d.store.trackSettings(day, f, {'visibility': 'private'});
+      expect(await d.store.dirtySettings(day, f), {'visibility'});
+      expect(((await server.req('GET', '/api/sessions')).$2 as List).single['sharing'][f], 'friends');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await phone.syncNew();
+      expect(((await server.req('GET', '/api/sessions')).$2 as List).single['sharing'][f], 'private');
+      expect(await d.store.dirtySettings(day, f), isEmpty);
+
+      // the tablet hears of it at its next sync
+      await tab.syncNew();
+      expect((await tablet.store.ownerOf(day, f))!['visibility'], 'private');
+
+      // a boat set on the tablet (and sent there and then) reaches the phone, which keeps it private
+      await tablet.store.trackSettings(day, f, {'boat': 'Solo 5843'});
+      await tab.setTrack(day, f, {'boat': 'Solo 5843'});
+      expect(await tablet.store.dirtySettings(day, f), isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await phone.syncNew();
+      final o = (await d.store.ownerOf(day, f))!;
+      expect(o['boat'], 'Solo 5843');
+      expect(o['visibility'], 'private');
+      expect(((await server.req('GET', '/api/sessions')).$2 as List).single['sharing'][f], 'private');
+    } finally {
+      await server.stop();
+      await tablet.stop();
+    }
+  });
+
+  test('sync: a session deleted here stays deleted, and my own track goes from the server too', () async {
+    final (server, tablet) = await sameAccount();
+    try {
+      const day = '2026-09-20_southport-sc';
+      final t0 = DateTime.utc(2026, 9, 20, 10, 30);
+      await d.upload('phone_103000.csv', shortCsv(t0, seed: 1));
+      await server.upload('puck2_103000.csv', shortCsv(t0, seed: 2), fields: {'owner_name': 'Dave'}); // a mate's
+      final sync = ServerSync(server.url, d.store);
+      final first = await sync.syncNew();
+      expect(first.up, 1);
+      expect(first.down, 1);
+
+      // deleted on the phone, and the server wasn't told (no signal at the time)
+      await d.store.deleteSession(day);
+      expect(await d.store.sessions(), isEmpty);
+      final r = await sync.syncNew();
+      expect(r.up + r.down, 0); // nothing comes back
+      expect(await d.store.sessions(), isEmpty);
+      // my own has now gone from the server; the mate's is theirs to keep, and just isn't fetched again
+      expect(filesOn((await server.req('GET', '/api/sessions')).$2), ['puck2_103000.csv']);
+      expect((await d.store.deletedHere()).keys.toList(), ['$day/puck2_103000.csv']);
+      expect((await sync.syncNew()).down, 0);
+
+      // once the server no longer has it either, there's nothing left to remember
+      expect((await server.req('DELETE', '/api/sessions/$day/puck2_103000.csv')).$1, 200);
+      await sync.syncNew();
+      expect(await d.store.deletedHere(), isEmpty);
+    } finally {
+      await server.stop();
+      await tablet.stop();
+    }
+  });
+
+  test('sync: after a change of server, earlier sails go up to the new one', () async {
+    final (a, b) = await sameAccount();
+    try {
+      await d.upload('phone_103000.csv', shortCsv(DateTime.utc(2026, 9, 20, 10, 30), seed: 1));
+      expect((await ServerSync(a.url, d.store).syncNew()).up, 1);
+      expect((await ServerSync(a.url, d.store).syncNew()).up, 0);
+      // "the server has had it" was about the old server: the new one gets it
+      expect((await ServerSync(b.url, d.store).syncNew()).up, 1);
+      expect(filesOn((await b.req('GET', '/api/sessions')).$2), ['phone_103000.csv']);
+      expect((await ServerSync(b.url, d.store).syncNew()).up, 0);
+    } finally {
+      await a.stop();
+      await b.stop();
+    }
+  });
+
+  test('sync: a name changed on one device isn\'t pushed back by the other', () async {
+    final (server, tablet) = await sameAccount();
+    try {
+      const day = '2026-09-20_southport-sc';
+      await d.upload('puck1_103000.csv', shortCsv(DateTime.utc(2026, 9, 20, 10, 30), seed: 1));
+      final phone = ServerSync(server.url, d.store), tab = ServerSync(server.url, tablet.store);
+      await phone.syncDay((await phone.compare()).single);
+      await tab.syncDay((await tab.compare()).single);
+      expect(await tablet.store.getCrew(day), {'puck1': 'James'});
+
+      // the tablet says who was really in the boat, and syncs
+      await tablet.req('PUT', '/api/sessions/$day/crew', json: {'puck1': 'Dave'});
+      await tab.syncDay((await tab.compare()).single);
+      expect((await server.req('GET', '/api/sessions/$day/crew')).$2, {'puck1': 'Dave'});
+
+      // the phone hasn't touched the name since its last sync: it takes the new one instead of sending its old one
+      await phone.syncDay((await phone.compare()).single);
+      expect((await server.req('GET', '/api/sessions/$day/crew')).$2, {'puck1': 'Dave'});
+      expect(await d.store.getCrew(day), {'puck1': 'Dave'});
+      await tab.syncDay((await tab.compare()).single);
+      expect(await tablet.store.getCrew(day), {'puck1': 'Dave'});
+    } finally {
+      await server.stop();
+      await tablet.stop();
+    }
+  });
+
+  test('sync: two different tracks with the same name are both kept', () async {
+    final (server, tablet) = await sameAccount();
+    try {
+      const name = 'phone_2026-09-20_1030.csv';
+      // two people started recording in the same minute at the same lake (names from before the per-phone tag)
+      await server.upload(name, shortCsv(DateTime.utc(2026, 9, 20, 10, 30, 40), seed: 2), fields: {'owner_name': 'Dave'});
+      await d.upload(name, shortCsv(DateTime.utc(2026, 9, 20, 10, 30, 5), seed: 1));
+      final sync = ServerSync(server.url, d.store);
+      final c = (await sync.compare()).single;
+      expect(c.clashes, [name]);
+      expect(c.tracksInSync, isFalse);
+      final r = await sync.syncNew();
+      expect(r.up, 1);
+      expect(r.down, 1);
+      const mine = 'phone_2026-09-20_1030-2.csv'; // the name the server gave mine
+      expect(filesOn((await server.req('GET', '/api/sessions')).$2), [mine, name]);
+      final s = (await d.store.sessions()).single;
+      expect(s['files'], [mine, name]);
+      expect(s['mine'], [mine]);
+      expect(s['owners'], {mine: 'James', name: 'Dave'});
+      // and that's the end of it
+      final again = await sync.syncNew();
+      expect(again.up + again.down, 0);
+      expect((await sync.compare()).single.clashes, isEmpty);
+    } finally {
+      await server.stop();
+      await tablet.stop();
+    }
+  });
+
+  test('sync: a reply that isn\'t WakeBack\'s (a login page, a 401) is a SyncException, not a crash', () async {
+    final web = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var status = 200;
+    web.listen((req) async {
+      req.response.statusCode = status;
+      req.response.headers.contentType = ContentType.html;
+      req.response.write('<html><body>Sign in to continue</body></html>');
+      await req.response.close();
+    });
+    String? told;
+    ServerSync.onSignedOut = (t) => told = t;
+    try {
+      final sync = ServerSync('http://127.0.0.1:${web.port}', d.store, token: 'abc');
+      // 200 with a web page instead of JSON (Cloudflare, a Wi-Fi login page)
+      await expectLater(sync.myStats('all'), throwsA(isA<SyncException>()));
+      await expectLater(sync.leagueTable('all'), throwsA(isA<SyncException>()));
+      await expectLater(sync.compare(), throwsA(isA<SyncException>()));
+      expect(told, isNull);
+      // the server no longer accepts the sign-in: said so, and the app is told so it can sign out
+      status = 401;
+      await expectLater(sync.myStats('all'), throwsA(isA<SyncException>().having((e) => e.signedOut, 'signedOut', isTrue)));
+      expect(told, 'abc');
+    } finally {
+      ServerSync.onSignedOut = null;
+      await web.close(force: true);
+    }
   });
 
   test('sync reports a server that isn\'t WakeBack', () async {

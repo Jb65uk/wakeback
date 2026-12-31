@@ -14,6 +14,9 @@ import '../widgets/common.dart';
 const _yellow = Color(0xFFFFC72C), _red = Color(0xFFFF6B6B), _green = Color(0xFF6FD3A4);
 const _tab = [FontFeature.tabularFigures()];
 
+/// Fewest fixes worth saving: the replay viewer won't open a track with under 10 timed points.
+const _minFixes = 10;
+
 String _f1(double v) => (v.isFinite ? v : 0).toStringAsFixed(1);
 String _hms(int ms) {
   final s = ms ~/ 1000;
@@ -63,8 +66,9 @@ class _RecordScreenState extends State<RecordScreen> {
 
   Future<void> _finish() async {
     final l = recorder.log;
-    if (l.fixes.length < 2) {
-      if (await confirm(context, 'Nothing recorded yet', 'There aren\'t enough GPS fixes to save a track. Stop recording anyway?', ok: 'Stop', danger: true)) {
+    if (l.fixes.length < _minFixes) {
+      if (await confirm(context, l.fixes.isEmpty ? 'Nothing recorded yet' : 'Too short to save',
+          'There aren\'t enough GPS fixes to make a track that can be replayed (it takes $_minFixes). Stop recording anyway?', ok: 'Stop', danger: true)) {
         await _run(recorder.discard);
       }
       return;
@@ -118,7 +122,9 @@ class _RecordScreenState extends State<RecordScreen> {
             Row(children: [
               Text('Record', style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
               const Spacer(),
-              _GpsPill(acc: r.accuracy, maxAcc: l.maxAcc, on: r.active),
+              // a recording brought back after a restart is paused with the GPS off until Resume; so is one
+              // whose GPS stopped with an error
+              _GpsPill(acc: r.accuracy, maxAcc: l.maxAcc, on: r.active && !r.recovered && (r.accuracy != null || r.problem == null)),
             ]),
             const SizedBox(height: 12),
             _LiveCard(recorder: r),

@@ -2,13 +2,23 @@
 // using only the server's existing endpoints — nothing new needed on the server.
 //
 // Venues first (so both sides file tracks under the same venue), then per session (date + venue):
-//   tracks  — anything missing on either side is copied across (same file names), with their owner
-//   crew    — merged; where both named the same puck differently, the phone wins
+//   tracks  — anything missing on either side is copied across (same file names), with their owner.
+//             Two different tracks that happen to share a name (two phones started in the same minute) are
+//             both kept: mine goes up under the name the server gives it, theirs comes down.
+//   sharing / boat of my own tracks — whatever was changed here and hasn't reached the server yet is sent
+//             on every sync until it has (so "private" here is never still "friends" there); otherwise the
+//             server's setting (changed on my other device) is taken
+//   deletes — a track deleted on this phone isn't fetched again, and my own is deleted from the server too
+//   crew    — merged three ways against the names as they stood after the last sync, so only what this
+//             device actually changed is sent (two devices no longer flip a name back and forth)
 //   races / course (marks, lines, gun, corrections) — copied to whichever side has none;
 //             if both sides have a different one, you choose which to keep
 //
 // Your own sails follow you: one you recorded on your phone comes down to your tablet as yours (not as
 // a mate's), and syncNew() does all of this without being asked, for the days whose tracks differ.
+//
+// Every reply that isn't what WakeBack sends (a Cloudflare or Wi-Fi login page answering 200 with HTML, a
+// list where an object should be) becomes a SyncException, as does a 401 (signedOut: sign in again).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -25,7 +35,15 @@ class SyncException implements Exception {
 
   /// The technical error behind a plain-English message, for the Details line.
   final String? detail;
-  const SyncException(this.message, {this.signedOut = false, this.offline = false, this.detail});
+
+  /// The HTTP status when the server itself said no (400 and up); 0 when it never answered properly.
+  final int status;
+  const SyncException(this.message, {this.signedOut = false, this.offline = false, this.detail, this.status = 0});
+
+  /// The address answered, but not with what a WakeBack server sends.
+  factory SyncException.notWakeBack(String detail) => SyncException(
+      'Something answered for the WakeBack server, but it wasn\'t the server (a sign-in or Wi-Fi login page in the way?). Your sails are safe; it will try again later.',
+      detail: detail);
   @override
   String toString() => message;
 
@@ -53,10 +71,27 @@ class DayCompare {
 
   /// The server's tracks it counts as the signed-in person's own.
   final Set<String> serverMine;
+
+  /// On the server but deleted on this phone: never fetched again (and left out of [serverOnly]).
+  final List<String> deletedHere;
+
+  /// In [both] by name, but not the same track: mine here (never sent) and somebody else's there.
+  final List<String> clashes;
+
+  /// When the two lists were read (ms), so a setting changed on the phone since isn't judged by old news.
+  final int takenMs;
   const DayCompare(this.day, this.phoneOnly, this.serverOnly, this.both,
-      {this.serverOwners = const {}, this.serverSharing = const {}, this.serverBoats = const {}, this.serverMine = const {}, this.date = '', this.venueName = ''});
+      {this.serverOwners = const {},
+      this.serverSharing = const {},
+      this.serverBoats = const {},
+      this.serverMine = const {},
+      this.date = '',
+      this.venueName = '',
+      this.deletedHere = const [],
+      this.clashes = const [],
+      this.takenMs = 0});
   bool get onServer => serverOnly.isNotEmpty || both.isNotEmpty;
-  bool get tracksInSync => phoneOnly.isEmpty && serverOnly.isEmpty;
+  bool get tracksInSync => phoneOnly.isEmpty && serverOnly.isEmpty && clashes.isEmpty;
 }
 
 class SyncReport {
@@ -101,6 +136,11 @@ class ServerSync {
   final String? token;
   ServerSync(String url, this.store, {this.token}) : base = url.trim().replaceAll(RegExp(r'/+$'), '');
 
+  /// Called (with the token that was used) whenever the server answers 401 to any call: the sign-in is no
+  /// longer good there (expired after long disuse, or the password was changed on another device). The app
+  /// signs out here so nothing keeps failing with it.
+  static void Function(String? token)? onSignedOut;
+
   Uri _u(String p) => Uri.parse('$base$p');
   Map<String, String> get _auth => token == null ? const {} : {'Authorization': 'Bearer $token'};
   Map<String, String> get _authJson => {..._auth, 'Content-Type': 'application/json'};
@@ -108,7 +148,10 @@ class ServerSync {
   Future<http.Response> _go(Future<http.Response> f, {Duration timeout = const Duration(seconds: 20)}) async {
     try {
       final r = await f.timeout(timeout);
-      if (r.statusCode == 401) throw const SyncException('Please sign in to your WakeBack account (You tab)', signedOut: true);
+      if (r.statusCode == 401) {
+        onSignedOut?.call(token);
+        throw const SyncException('Please sign in to your WakeBack account (You tab)', signedOut: true, status: 401);
+      }
       if (r.statusCode == 301 || r.statusCode == 302) {
         throw const SyncException('Something in front of the server (Cloudflare Access?) is asking for its own login. Limit it to /admin.');
       }
@@ -119,7 +162,7 @@ class ServerSync {
         } catch (_) {
           msg = 'HTTP ${r.statusCode}';
         }
-        throw SyncException('Server said: $msg');
+        throw SyncException('Server said: $msg', status: r.statusCode);
       }
       return r;
     } on TimeoutException {
@@ -131,27 +174,61 @@ class ServerSync {
     }
   }
 
-  Future<Object?> _getJson(String p) async => jsonDecode(utf8.decode((await _go(http.get(_u(p), headers: _auth))).bodyBytes));
+  /// A reply's JSON. A 200 that isn't JSON at all (a login page from something in front of the server) is a
+  /// SyncException like any other failure, so nothing is left waiting on it.
+  Object? _decode(http.Response r) {
+    try {
+      return jsonDecode(utf8.decode(r.bodyBytes));
+    } catch (_) {
+      throw SyncException.notWakeBack('HTTP ${r.statusCode}, ${r.headers['content-type'] ?? 'no content type'}: not JSON');
+    }
+  }
 
-  Future<Object?> _putJson(String p, Object value) async =>
-      jsonDecode(utf8.decode((await _go(http.put(_u(p), headers: _authJson, body: jsonEncode(value)))).bodyBytes));
+  Future<Object?> _getJson(String p) async => _decode(await _go(http.get(_u(p), headers: _auth)));
+
+  Future<Object?> _putJson(String p, Object value) async => _decode(await _go(http.put(_u(p), headers: _authJson, body: jsonEncode(value))));
+
+  /// A reply that must be a JSON object.
+  Future<Map<String, dynamic>> _getMap(String p) async {
+    final j = await _getJson(p);
+    if (j is! Map) throw SyncException.notWakeBack('expected an object from $p');
+    return j.map((k, v) => MapEntry('$k', v));
+  }
 
   /// Your totals on the server (?period=month|year|all, and optionally just one boat).
-  Future<Map<String, dynamic>> myStats(String period, {String boat = ''}) async =>
-      ((await _getJson('/api/stats?period=$period${boat.isEmpty ? '' : '&boat=${Uri.encodeQueryComponent(boat)}'}')) as Map).cast<String, dynamic>();
+  Future<Map<String, dynamic>> myStats(String period, {String boat = ''}) =>
+      _getMap('/api/stats?period=$period${boat.isEmpty ? '' : '&boat=${Uri.encodeQueryComponent(boat)}'}');
 
   /// The friends' league from the server: {people: ranked, 'me' flagged; classes: the boat classes on the board}.
-  Future<Map<String, dynamic>> leagueTable(String period, {String cls = ''}) async =>
-      ((await _getJson('/api/league?period=$period${cls.isEmpty ? '' : '&cls=${Uri.encodeQueryComponent(cls)}'}')) as Map).cast<String, dynamic>();
+  Future<Map<String, dynamic>> leagueTable(String period, {String cls = ''}) =>
+      _getMap('/api/league?period=$period${cls.isEmpty ? '' : '&cls=${Uri.encodeQueryComponent(cls)}'}');
 
-  /// Change a track's settings on the server ({'visibility': 'friends'|'private'}, {'boat': ...}).
+  /// Change a track's settings on the server ({'visibility': 'friends'|'private'}, {'boat': ...}). Once the
+  /// server has them they're no longer owed to it; if this fails they stay owed and every sync tries again.
   Future<void> setTrack(String day, String file, Map<String, dynamic> settings) async {
     await _go(http.post(_u('/api/sessions/$day/tracks/$file'), headers: _authJson, body: jsonEncode(settings)));
+    await store.clearDirty(day, file, settings.keys);
   }
 
   /// Remove one of my tracks from the server (the owner or the admin only; 404 = it was never there).
   Future<void> deleteTrack(String day, String file) async {
     await _go(http.delete(_u('/api/sessions/${Uri.encodeComponent(day)}/${Uri.encodeComponent(file)}'), headers: _auth));
+  }
+
+  /// Which server and whose account this sync is with: the 'synced' flags on tracks only mean something for that one.
+  String get _scope => '$base|${store.ownerEmail.trim().toLowerCase()}';
+
+  /// Same track on both sides? Told from the size where the server gives one ('sizes' in its session list),
+  /// else from what both sides worked out from the file (points, first and last time). If neither can be
+  /// compared, it's taken to be the same.
+  static bool _differ(Object? serverSize, int? phoneSize, Object? serverStats, Object? phoneStats) {
+    if (serverSize is num && phoneSize != null) return serverSize != phoneSize;
+    if (serverStats is! Map || phoneStats is! Map) return false;
+    for (final k in const ['points', 'start_ms', 'end_ms']) {
+      final a = serverStats[k], b = phoneStats[k];
+      if (a is num && b is num && a != b) return true;
+    }
+    return false;
   }
 
   /// Is this a WakeBack dock/server? Returns its session list.
@@ -194,7 +271,9 @@ class ServerSync {
   }
 
   Future<List<DayCompare>> compare() async {
+    await store.useSyncScope(_scope);
     await syncVenues();
+    final taken = DateTime.now().millisecondsSinceEpoch;
     final ss = await serverSessions();
     final server = {for (final s in ss) '${s['id']}': ((s['files'] as List?) ?? const []).map((e) => '$e').toSet()};
     final owners = {
@@ -212,12 +291,50 @@ class ServerSync {
     final dates = {for (final s in [...ss, ...ps]) '${s['id']}': '${s['date'] ?? ''}'};
     final venueNames = {for (final s in [...ss, ...ps]) '${s['id']}': '${s['venue_name'] ?? ''}'};
     final days = {...server.keys, ...phone.keys}.toList()..sort((a, b) => b.compareTo(a));
+
+    // deleted on this phone: not to be fetched again. Once the server no longer has one, there's nothing to remember.
+    final dead = await store.deletedHere();
+    final deadByDay = <String, Set<String>>{};
+    final forget = <String>[];
+    for (final k in dead.keys) {
+      final at = k.indexOf('/');
+      final d = at < 0 ? k : k.substring(0, at), f = at < 0 ? '' : k.substring(at + 1);
+      if ((server[d] ?? const <String>{}).contains(f) && !(phone[d] ?? const <String>{}).contains(f)) {
+        deadByDay.putIfAbsent(d, () => <String>{}).add(f);
+      } else {
+        forget.add(k);
+      }
+    }
+    if (forget.isNotEmpty) await store.forgetDeleted(forget);
+
+    // same name on both sides, different track: only worth acting on for one of mine that has never been sent
+    final sStats = {for (final s in ss) '${s['id']}': s['stats']}, pStats = {for (final s in ps) '${s['id']}': s['stats']};
+    final sSizes = {for (final s in ss) '${s['id']}': s['sizes']};
+    final clashes = <String, List<String>>{};
+    for (final d in days) {
+      for (final f in (phone[d] ?? const <String>{}).intersection(server[d] ?? const <String>{})) {
+        final st = sStats[d], pt = pStats[d], sz = sSizes[d];
+        final serverSize = sz is Map ? sz[f] : null;
+        int? phoneSize;
+        if (serverSize is num) {
+          try {
+            phoneSize = await (await store.trackFile(d, f)).length();
+          } catch (_) {}
+        }
+        if (!_differ(serverSize, phoneSize, st is Map ? st[f] : null, pt is Map ? pt[f] : null)) continue;
+        final o = await store.ownerOf(d, f);
+        // Only a track with an owner record that has never been sent: once it has gone up it's flagged, so this
+        // can't happen twice for the same track (the two sides reading a file differently must never make copies).
+        if (o == null || o['remote'] == true || o['synced'] == true) continue;
+        clashes.putIfAbsent(d, () => <String>[]).add(f);
+      }
+    }
     return [
       for (final d in days)
         DayCompare(
           d,
           ((phone[d] ?? <String>{}).difference(server[d] ?? <String>{})).toList()..sort(),
-          ((server[d] ?? <String>{}).difference(phone[d] ?? <String>{})).toList()..sort(),
+          ((server[d] ?? <String>{}).difference(phone[d] ?? <String>{}).difference(deadByDay[d] ?? <String>{})).toList()..sort(),
           ((phone[d] ?? <String>{}).intersection(server[d] ?? <String>{})).toList()..sort(),
           serverOwners: owners[d] ?? const {},
           serverSharing: sharing[d] ?? const {},
@@ -225,6 +342,9 @@ class ServerSync {
           serverMine: mine[d] ?? const {},
           date: dates[d] ?? '',
           venueName: venueNames[d] ?? '',
+          deletedHere: (deadByDay[d] ?? <String>{}).toList()..sort(),
+          clashes: (clashes[d] ?? <String>[])..sort(),
+          takenMs: taken,
         ),
     ];
   }
@@ -274,16 +394,85 @@ class ServerSync {
   /// has it, it was deleted on another device and mustn't be sent back up.
   static bool _serverHadIt(Map<String, dynamic>? o) => o != null && (o['remote'] == true || o['synced'] == true);
 
-  /// Tracks on both sides: note that the server has them, and take back any of my own that an older
-  /// version of the app filed as a mate's when it came down.
+  /// Tracks on both sides: note that the server has them, take back any of my own that an older version of
+  /// the app filed as a mate's when it came down, and make the sharing and boat of my own agree.
   Future<void> _settleOwners(DayCompare c) async {
     for (final f in c.both) {
-      final o = await store.ownerOf(c.day, f);
+      if (c.clashes.contains(f)) continue; // not the same track: syncDay sorts those out
+      var o = await store.ownerOf(c.day, f);
       if (o == null) continue;
       if (o['remote'] == true) {
         if (_mineOnServer(c, f)) await store.setOwner(c.day, f, _ownerFromServer(c, f));
-      } else if (o['synced'] != true) {
-        await store.setOwner(c.day, f, {...o, 'synced': true});
+        continue;
+      }
+      if (o['synced'] != true) {
+        o = {...o, 'synced': true};
+        await store.setOwner(c.day, f, o);
+      }
+      if (_mineOnServer(c, f)) await _settleSettings(c, f, o);
+    }
+  }
+
+  /// One of my own tracks, on both sides: sharing (friends/private) and boat. What was changed on this phone
+  /// and hasn't reached the server is sent now, and stays owed if the server doesn't take it, so it's tried on
+  /// every sync until it does: a track made private here can't stay shared there. Anything else that differs
+  /// was changed on my other device: the server's setting is taken.
+  Future<void> _settleSettings(DayCompare c, String f, Map<String, dynamic> o) async {
+    // changed here since the lists were read: the server's side of this is old news, leave it for next time
+    if ((store.settingsTouched['${c.day}/$f'] ?? 0) >= c.takenMs && c.takenMs > 0) return;
+    final owed = await store.dirtySettings(c.day, f);
+    final pVis = o['visibility'] == 'private' ? 'private' : 'friends', sVis = c.serverSharing[f] == 'private' ? 'private' : 'friends';
+    final pBoat = '${o['boat'] ?? ''}', sBoat = c.serverBoats[f] ?? '';
+    final send = <String, dynamic>{};
+    final mine = <String, dynamic>{...o};
+    var took = false;
+    if (pVis != sVis) {
+      if (owed.contains('visibility')) {
+        send['visibility'] = pVis;
+      } else {
+        mine['visibility'] = sVis;
+        took = true;
+      }
+    }
+    if (pBoat != sBoat) {
+      if (owed.contains('boat')) {
+        send['boat'] = pBoat;
+      } else {
+        if (sBoat.isEmpty) {
+          mine.remove('boat');
+        } else {
+          mine['boat'] = sBoat;
+        }
+        took = true;
+      }
+    }
+    if (took) await store.setOwner(c.day, f, mine);
+    if (send.isNotEmpty) {
+      try {
+        await setTrack(c.day, f, send);
+      } on SyncException catch (e) {
+        if (e.status < 400 || e.signedOut) rethrow; // no answer at all, or signed out: the whole sync stops
+        return; // the server said no to this one: still owed, tried again next sync; the rest carry on
+      }
+    }
+    if (owed.isNotEmpty) await store.clearDirty(c.day, f); // sent, or already the same there
+  }
+
+  /// Tracks deleted on this phone that the server still has. A friend's is simply never fetched again. My own
+  /// is deleted from the server too (the delete at the time didn't get through), and tried again every sync
+  /// until it has gone.
+  Future<void> _retryDeletes(DayCompare c) async {
+    if (c.deletedHere.isEmpty) return;
+    final dead = await store.deletedHere();
+    for (final f in c.deletedHere) {
+      final key = '${c.day}/$f';
+      if (dead[key]?['mine'] != true || !_mineOnServer(c, f)) continue;
+      try {
+        await deleteTrack(c.day, f);
+        await store.forgetDeleted([key]);
+      } on SyncException catch (e) {
+        if (e.status < 400 || e.signedOut) rethrow;
+        if (e.status == 404) await store.forgetDeleted([key]); // already gone
       }
     }
   }
@@ -293,12 +482,13 @@ class ServerSync {
   Future<SyncReport> syncNew({void Function(String)? progress}) async {
     final total = SyncReport();
     for (final c in await compare()) {
-      var need = c.serverOnly.isNotEmpty;
+      var need = c.serverOnly.isNotEmpty || c.clashes.isNotEmpty;
       for (final f in c.phoneOnly) {
         if (need) break;
         need = !_serverHadIt(await store.ownerOf(c.day, f));
       }
       if (!need) {
+        await _retryDeletes(c);
         await _settleOwners(c);
         continue;
       }
@@ -320,6 +510,33 @@ class ServerSync {
     final rep = SyncReport();
 
     // ---- tracks
+    await _retryDeletes(c);
+    Future<(String, String)> sendUp(String f) async {
+      progress?.call('Uploading $f');
+      final began = DateTime.now().millisecondsSinceEpoch;
+      final (uDay, uFile) = await _uploadTrack(day, f);
+      final uo = await store.ownerOf(uDay, uFile);
+      if (uo != null) await store.setOwner(uDay, uFile, {...uo, 'synced': true});
+      // its sharing and boat went up with it (unless they were changed while it was on its way)
+      if ((store.settingsTouched['$day/$f'] ?? 0) < began) await store.clearDirty(uDay, uFile);
+      rep.up++;
+      return (uDay, uFile);
+    }
+
+    Future<void> bringDown(String f) async {
+      progress?.call('Downloading $f');
+      if (await store.putTrack(day, f, await _downloadTrack(day, f))) {
+        rep.down++;
+        await store.setOwner(day, f, _ownerFromServer(c, f));
+      }
+    }
+
+    // two different tracks under one name: mine goes up (the server files it under a free name and ours is
+    // renamed to match), then the one the server already had comes down under the name they shared
+    for (final f in c.clashes) {
+      final (uDay, uFile) = await sendUp(f);
+      if (uDay != day || uFile != f) await bringDown(f);
+    }
     var gone = 0;
     for (final f in c.phoneOnly) {
       final o = await store.ownerOf(day, f);
@@ -328,27 +545,28 @@ class ServerSync {
         gone++; // deleted from the server on another device: don't bring it back
         continue;
       }
-      progress?.call('Uploading $f');
-      final (uDay, uFile) = await _uploadTrack(day, f);
-      final uo = await store.ownerOf(uDay, uFile);
-      if (uo != null) await store.setOwner(uDay, uFile, {...uo, 'synced': true});
-      rep.up++;
+      await sendUp(f);
     }
     if (gone > 0) rep.changed.add('$gone no longer on the server (deleted on another device), kept here');
     await _settleOwners(c);
     for (final f in c.serverOnly) {
-      progress?.call('Downloading $f');
-      if (await store.putTrack(day, f, await _downloadTrack(day, f))) {
-        rep.down++;
-        await store.setOwner(day, f, _ownerFromServer(c, f));
-      }
+      await bringDown(f);
     }
 
     progress?.call('Names and course');
-    // ---- crew: merge, phone wins on a clash
-    final sCrew = ((await _getJson('/api/sessions/$day/crew')) as Map?)?.cast<String, dynamic>() ?? {};
+    // ---- crew: three ways, against the names as they stood after this day's last sync. A name this device
+    // hasn't touched since takes the server's (changed, or removed, on another device); one it has changed is
+    // sent. With no earlier sync to go by, the two are merged and the phone's wins a clash, once.
+    final sj = await _getJson('/api/sessions/$day/crew');
+    final sCrew = sj is Map ? sj.map((k, v) => MapEntry('$k', v)) : <String, dynamic>{};
     final pCrew = await store.getCrew(day);
-    final merged = {...sCrew, ...pCrew};
+    final was = await store.crewBase(day);
+    final merged = <String, dynamic>{};
+    for (final k in {...sCrew.keys, ...pCrew.keys, ...?was?.keys}) {
+      final p = pCrew[k], s = sCrew[k], b = was?[k];
+      final v = jsonEq(p, s) || !jsonEq(p, b) ? p : s;
+      if (v != null) merged[k] = v;
+    }
     if (!jsonEq(merged, sCrew)) {
       await _putJson('/api/sessions/$day/crew', merged);
       rep.changed.add('names sent to server');
@@ -357,6 +575,7 @@ class ServerSync {
       await store.putRaw(day, 'crew', merged);
       rep.changed.add('names updated on phone');
     }
+    if (was == null || !jsonEq(merged, was)) await store.setCrewBase(day, merged);
 
     // ---- races and course
     for (final what in ['races', 'meta']) {

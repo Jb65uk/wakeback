@@ -1,12 +1,13 @@
 // Track statistics, ported from server/stats.py so the phone shows the same numbers as the server:
-// distance while moving (> 0.5 kn), top speed = 99.5th percentile, average while > 1 kn, time on the
-// water = samples over 1.5 kn, all on speed smoothed over ±1 s like the viewer's boat list.
+// distance while moving (> 0.5 kn) in hops of at least a second, top speed = 99.5th percentile, average
+// while > 1 kn, time on the water = samples over 1.5 kn, all on speed smoothed over ±1 s like the viewer's
+// boat list.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 const double kKn = 1.943844;
-const int kCacheV = 2; // bump when computeStats learns something new, so old stats.json files are redone
+const int kCacheV = 3; // bump when computeStats learns something new, so old stats.json files are redone
 
 double _havM(double la1, double lo1, double la2, double lo2) {
   double r(double d) => d * (math.pi / 180); // exactly math.radians()
@@ -138,12 +139,24 @@ Map<String, dynamic>? computeStats(String text, String name, [Map? weather]) {
   sog = sm;
   var dist = 0.0, sSum = 0.0;
   var movingMs = 0, sCnt = 0;
+  // Distance: the same rule in server/stats.py and the viewer. Adding every point-to-point hop counted GPS
+  // jitter at 5-10 Hz as miles, so a hop is only measured once it spans at least a second: from the anchor
+  // point to the first point a second or more later. It counts if the boat is moving at that end point and
+  // the hop isn't a gap in the log (over 60 s) or a glitch (faster than 40 m/s); the anchor then moves on
+  // whether or not the hop counted. A 1 Hz track gives the same answer as before.
+  var anchor = 0;
+  for (var i = 1; i < n; i++) {
+    final dt = pts[i].t - pts[anchor].t;
+    if (dt < 1000) continue; // hop too short, keep the anchor
+    final d = _havM(pts[anchor].lat, pts[anchor].lon, pts[i].lat, pts[i].lon);
+    if (dt <= 60000 && d / (dt / 1000) <= 40 && sog[i] > 0.5) dist += d;
+    anchor = i;
+  }
   for (var i = 1; i < n; i++) {
     final d = _havM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
     final dt = pts[i].t - pts[i - 1].t;
     if (dt <= 0 || dt > 60000) continue;
     if (d / (dt / 1000) > 40) continue;
-    if (sog[i] > 0.5) dist += d;
     if (sog[i] > 1) {
       sSum += sog[i];
       sCnt++;

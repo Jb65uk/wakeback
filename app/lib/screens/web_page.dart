@@ -106,7 +106,7 @@ class WakeWebViewState extends State<WakeWebView> with AutomaticKeepAliveClientM
     await _c.loadRequest(Uri.parse(widget.url));
   }
 
-  /// <input type="file"> in the viewer ("Add tracks") and the phone-upload page.
+  /// <input type="file"> in the viewer ("Add tracks").
   Future<List<String>> _pickFiles(FileSelectorParams params) async {
     final r = await FilePicker.platform.pickFiles(allowMultiple: params.mode == FileSelectorMode.openMultiple, type: FileType.any);
     if (r == null) return <String>[];
@@ -176,9 +176,11 @@ class WakeWebViewState extends State<WakeWebView> with AutomaticKeepAliveClientM
     await _c.loadRequest(u.replace(queryParameters: {...u.queryParameters, 'session': id}));
   }
 
-  /// Back button: leave full screen, else go back a page (Dock -> Replay). Returns false if there's nowhere to go.
+  /// Back button on a pushed page (the server's own viewer, opened from Sync): leave full screen, else go back a
+  /// page. Returns false if there's nowhere to go. Replay inside the app never comes here (the home screen has it).
   Future<bool> handleBack() async {
     if (app.fullscreen.value) {
+      // the server's viewer isn't "in the app" as far as it knows, so its Full screen button asks us (class appfs)
       await _c.runJavaScript("document.body.classList.contains('appfs') && document.getElementById('fs') && document.getElementById('fs').click()");
       await setFullscreen(false); // in case the page didn't answer
       return true;
@@ -231,7 +233,7 @@ class WakeWebViewState extends State<WakeWebView> with AutomaticKeepAliveClientM
   }
 }
 
-/// Full-screen page for a viewer page: your server's (from Sync) or this phone's Dock page (from You).
+/// A pushed page showing your server's own viewer (from Sync).
 class ServerViewerPage extends StatelessWidget {
   final String url;
   final String? title;
