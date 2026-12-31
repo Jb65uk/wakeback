@@ -1,17 +1,18 @@
 """Track statistics for WakeBack: per-track numbers, your totals, and the friends' league.
 
-Same numbers as the viewer's boat list: distance from the track while moving (> 0.5 kn), top speed
-is the 99.5th percentile of speed (so one GPS spike doesn't win), average speed is the mean while
-moving (> 1 kn), time on the water counts samples over 1.5 kn.
+Same numbers as the viewer's boat list: distance from the track while moving (> 0.5 kn), measured in
+hops of at least a second (so GPS jitter at 5-10 Hz isn't counted as miles), top speed is the 99.5th
+percentile of speed (so one GPS spike doesn't win), average speed is the mean while moving (> 1 kn),
+time on the water counts samples over 1.5 kn.
 
-Per-track stats are cached in each session folder's stats.json (keyed by file name + size), so a
-day's folder is only parsed once. The phone app computes exactly the same (app/lib/dock/store.dart).
+Per-track stats are cached in each session folder's stats.json (keyed by file name + size + when it
+was written), so a day's folder is only parsed once. The phone app computes exactly the same (app/lib/dock/store.dart).
 """
 import math, os, re, json, threading
 from datetime import datetime, timezone
 
 KN = 1.943844
-CACHE_V = 2   # bump when compute_stats learns something new, so old stats.json files are redone
+CACHE_V = 3   # bump when compute_stats learns something new, so old stats.json files are redone
 
 
 def read_json(path, default):
@@ -35,6 +36,16 @@ def _hav_m(la1, lo1, la2, lo2):
     return 2 * 6371000 * math.asin(math.sqrt(max(0.0, min(1.0, h))))
 
 
+T_MAX = 4102444800000   # 1 Jan 2100 in ms: a time past this is a broken row, not a sail
+
+
+def _fin(x):
+    """A float, or ValueError if it's NaN or infinite (a broken row must never reach the sums)."""
+    x = float(x)
+    if not math.isfinite(x): raise ValueError('not finite')
+    return x
+
+
 def _parse_time(s):
     s = s.strip()
     try:
@@ -56,8 +67,14 @@ def _points(path):
             t = _parse_time(tm.group(1))
             if t is None: continue
             sp = re.search(r'<(?:gpxtpx:)?speed>([-0-9.eE]+)</', m.group(2))
-            sog = float(sp.group(1)) * KN if sp else None
-            pts.append((t, float(la.group(1)), float(lo.group(1)), sog, None, None))
+            try:
+                lat, lon = _fin(la.group(1)), _fin(lo.group(1))
+            except (ValueError, OverflowError):
+                continue                                   # lat="5.3.6": skip the point, keep the track
+            try: sog = _fin(sp.group(1)) * KN if sp else None
+            except (ValueError, OverflowError): sog = None
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= t <= T_MAX): continue
+            pts.append((t, lat, lon, sog, None, None))
     else:
         lines = text.splitlines()
         if not lines: return []
@@ -70,18 +87,18 @@ def _points(path):
         ihdg = cols.index('hdg') if 'hdg' in cols else -1
         iheel = cols.index('heel') if 'heel' in cols else -1
         def opt(c, i):
-            try: return float(c[i]) if i >= 0 and i < len(c) and c[i] != '' else None
-            except ValueError: return None
+            try: return _fin(c[i]) if i >= 0 and i < len(c) and c[i].strip() != '' else None
+            except (ValueError, OverflowError): return None
         for ln in lines[1:]:
             c = ln.split(',')
             try:
-                t = float(c[it]); lat, lon = float(c[ila]), float(c[ilo])
+                t = _fin(c[it]); lat, lon = _fin(c[ila]), _fin(c[ilo])
                 if t < 1e12: t *= 1000
-                sog = float(c[isog]) if isog >= 0 and isog < len(c) and c[isog] else None
-            except (ValueError, IndexError):
-                continue
-            if not (-90 <= lat <= 90 and -180 <= lon <= 180): continue
-            pts.append((int(t), lat, lon, sog, opt(c, ihdg), opt(c, iheel)))
+                t = int(t)
+            except (ValueError, IndexError, OverflowError):
+                continue                                   # a bad row (t_ms=nan, half a line): skip it
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 <= t <= T_MAX): continue
+            pts.append((t, lat, lon, opt(c, isog), opt(c, ihdg), opt(c, iheel)))
     pts.sort(key=lambda p: p[0])
     return pts
 
@@ -127,13 +144,22 @@ def compute_stats(path, weather=None):
         lo, hi = min(a, max(0, i - 1)), max(b, min(n - 1, i + 1))
         sm[i] = (pre[hi + 1] - pre[lo]) / (hi - lo + 1)
     sog = sm
-    dist = 0.0; moving_ms = 0; s_sum = 0.0; s_cnt = 0
+    # distance: in hops of at least a second, so 5-10 Hz GPS jitter isn't added up as miles. The same rule,
+    # line for line, is in the app (app/lib/dock/stats.dart) and the viewer: a 1 Hz track is unchanged.
+    dist = 0.0; a = 0
+    for i in range(1, n):
+        if pts[i][0] - pts[a][0] < 1000: continue          # hop too short: keep the anchor
+        d = _hav_m(pts[a][1], pts[a][2], pts[i][1], pts[i][2])
+        dt = pts[i][0] - pts[a][0]
+        # a gap in the log (> 60 s) or a glitch (> ~80 kn between fixes) isn't sailing; moving is judged at the hop's end
+        if dt <= 60000 and d / (dt / 1000) <= 40 and sog[i] > 0.5: dist += d
+        a = i                                              # the anchor moves on whether or not the hop counted
+    moving_ms = 0; s_sum = 0.0; s_cnt = 0
     for i in range(1, len(pts)):
         d = _hav_m(pts[i - 1][1], pts[i - 1][2], pts[i][1], pts[i][2])
         dt = pts[i][0] - pts[i - 1][0]
         if dt <= 0 or dt > 60000: continue                 # gap in the log: don't count it
         if d / (dt / 1000) > 40: continue                  # > ~80 kn between fixes = a glitch
-        if sog[i] > 0.5: dist += d
         if sog[i] > 1: s_sum += sog[i]; s_cnt += 1
         if sog[i] > 1.5: moving_ms += dt
     vals = sorted(sog)
@@ -188,7 +214,9 @@ def compute_stats(path, weather=None):
 
 def session_stats(folder, files):
     """{file: stats} for the tracks in a session folder, cached in stats.json
-    (re-done if a file's size changed, or the day's weather was fetched since)."""
+    (re-done if a file's size or write time changed, or the day's weather was fetched since).
+    A file that can't be read or worked out is left out (and remembered as such): one bad track never
+    takes the session list, the stats or the league down with it."""
     cp = os.path.join(folder, 'stats.json')
     cache = read_json(cp, {})
     if not isinstance(cache, dict): cache = {}
@@ -198,14 +226,18 @@ def session_stats(folder, files):
     out, changed = {}, False
     for fn in files:
         p = os.path.join(folder, fn)
-        try: size = os.path.getsize(p)
+        try: s = os.stat(p); size, mt = s.st_size, s.st_mtime_ns
         except OSError: continue
         c = cache.get(fn)
-        if isinstance(c, dict) and c.get('_size') == size and c.get('_wx', 0) == wx_key and c.get('_v') == CACHE_V:
+        if isinstance(c, dict) and c.get('_size') == size and c.get('_mt') == mt and c.get('_wx', 0) == wx_key and c.get('_v') == CACHE_V:
             if not c.get('_none'): out[fn] = {k: v for k, v in c.items() if not k.startswith('_')}
             continue
-        st = compute_stats(p, weather)
-        cache[fn] = {**(st or {}), '_size': size, '_wx': wx_key, '_v': CACHE_V, '_none': st is None}
+        try:
+            st = compute_stats(p, weather)
+            if st and not all(math.isfinite(v) for v in st.values()): st = None
+        except Exception:
+            st = None                                      # whatever is wrong with it, it's one file's problem
+        cache[fn] = {**(st or {}), '_size': size, '_mt': mt, '_wx': wx_key, '_v': CACHE_V, '_none': st is None}
         changed = True
         if st: out[fn] = st
     if changed:

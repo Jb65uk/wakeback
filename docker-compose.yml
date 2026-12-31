@@ -7,13 +7,27 @@ services:
     restart: unless-stopped
     ports:
       - "5090:5000"
+      # The line above lets anything on your home network open the server. If only the Cloudflare tunnel (running on
+      # this same NAS) should reach it, use this instead, and point the tunnel at http://localhost:5090:
+      # - "127.0.0.1:5090:5000"
     volumes:
-      - ./data:/app/data          # sessions, venues, pucks live here, next to this file
+      - ./data:/app/data          # sessions, venues, accounts live here, next to this file
+      # (The server runs as an ordinary user inside the container, not root. A data folder made by an older
+      # version is handed over to it by itself the first time the new version starts: nothing to do.)
     environment:
-      WAKEBACK_ADMIN: "you@example.com"   # your email: turns accounts on, and makes that account the admin (/admin)
+      # Your own email: turns accounts on, and is the admin's (/admin). Change it before the first start:
+      # left as you@example.com, accounts are on but there is no admin at all.
+      WAKEBACK_ADMIN: "you@example.com"
+      # A NEW server: also set a password here (8+ characters). The admin account is made with it at the first
+      # start; sign in, change the password in the app, then take this line out again. Without it, the admin
+      # account is whoever signs up with the email above first, and only while the server has no accounts at all.
+      # A server that already has its admin account needs neither line and carries on exactly as it is.
+      # WAKEBACK_ADMIN_PASSWORD: "a-first-password"
       # Locked out of the admin account? Add the line below with a new password, restart, log in, then remove it again:
       # WAKEBACK_ADMIN_RESET: "a-new-password"
-      # WAKEBACK_WIFI, WAKEBACK_OWNER and WAKEBACK_FLEET only matter on a club dock Pi: see the README.
+      # The tunnel passes on each sailor's real address, which the server believes only from this machine or the
+      # home network. With port 5090 opened to the internet directly (not through the tunnel), switch that off:
+      # WAKEBACK_TRUST_PROXY: "0"
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
@@ -44,13 +58,23 @@ services:
       - ./backups:/backups
     environment:
       TZ: Europe/London
+    # The database is copied with sqlite's own backup (safe while the server is writing). That needs the sqlite3
+    # tool, fetched when this container starts: if the NAS can't fetch it yet it tries again, and a night
+    # without it keeps the database's -wal file in the copy rather than throwing the newest changes away.
     command: >
-      sh -c 'apk add --no-cache sqlite tar >/dev/null;
+      sh -c 'getsql() { command -v sqlite3 >/dev/null || apk add --no-cache sqlite tar >/dev/null 2>&1; };
+      n=0; until getsql || [ $$n -ge 10 ]; do n=$$((n+1)); echo "backup: could not fetch sqlite3 (try $$n of 10)"; sleep 30; done;
       while true; do
         d=$$(date +%F); tmp=/tmp/wb-$$d; rm -rf $$tmp; mkdir -p $$tmp;
         cp -r /data/. $$tmp/ 2>/dev/null;
-        [ -f /data/wakeback.db ] && sqlite3 /data/wakeback.db ".backup $$tmp/wakeback.db";
-        rm -f $$tmp/wakeback.db-wal $$tmp/wakeback.db-shm;
+        if [ -f /data/wakeback.db ]; then
+          rm -f $$tmp/wakeback.db.new;
+          if getsql && sqlite3 /data/wakeback.db ".backup $$tmp/wakeback.db.new" 2>/dev/null && [ -s $$tmp/wakeback.db.new ]; then
+            rm -f $$tmp/wakeback.db-wal $$tmp/wakeback.db-shm; mv $$tmp/wakeback.db.new $$tmp/wakeback.db;
+          else
+            rm -f $$tmp/wakeback.db.new; echo "backup: plain copy of the database tonight (with its -wal, if it had one)";
+          fi;
+        fi;
         tar -czf /backups/wakeback-$$d.tar.gz -C $$tmp . && echo "backup wakeback-$$d.tar.gz";
         rm -rf $$tmp;
         ls -1t /backups/wakeback-*.tar.gz 2>/dev/null | tail -n +15 | xargs -r rm -f;

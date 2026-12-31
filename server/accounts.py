@@ -1,12 +1,16 @@
 """WakeBack accounts: users, sign-in, friends, sharing and the admin's tools.
 
-Switched on by setting WAKEBACK_ADMIN=<your email> (the NAS). A dock Pi or the phone app runs
-without it and behaves exactly as before: no logins, everything visible.
+Switched on by setting WAKEBACK_ADMIN=<your email> (the NAS). A laptop for development runs
+without it: no logins, everything visible.
+
+The admin account: set WAKEBACK_ADMIN_PASSWORD as well and it is made at start-up if it isn't there yet.
+Without that, signing up with the admin email makes the admin only while the server has no accounts at
+all (a brand new install). The compose file's placeholder (you@example.com) never makes an admin.
 
 Storage: data/wakeback.db (SQLite) for users, sign-in tokens, friendships, settings and the audit
 log. Who owns a track, and whether it's shared, stays in each session's owners.json
-({"file": {"name", "email", "visibility": "friends"|"private"}}) so the phone app, the dock Pi
-and the server all keep the same files.
+({"file": {"name", "email", "visibility": "friends"|"private"}}) so the phone app
+and the server keep the same files.
 
 API (all JSON):
   POST /api/auth/signup   {email, name, password}       -> {status: active|pending, token?}
@@ -23,20 +27,27 @@ API (all JSON):
   GET  /api/admin/users · POST /api/admin/users/<id> {status,name,role,password}
   GET/PUT /api/admin/settings {auto_approve}
   GET  /api/admin/audit
-  Puck keys (roadmap stage 4): the app issues one per puck when it sets it up; the puck sends it as X-Puck-Key
-  on every check-in and upload, which signs the request in as the key's owner (so their tracks are theirs).
+  Puck keys: the app issues one per puck when it sets it up; an upload sent with it as X-Puck-Key is signed in
+  as the key's owner (so their tracks are theirs).
   GET  /api/pucks/keys · POST /api/pucks/keys {puck, label?} -> {key, ...} · DELETE /api/pucks/keys/<id>
   GET  /api/admin/pucks · DELETE /api/admin/pucks/<id>   (revoke a lost or sold puck's key)
 """
-import os, re, json, secrets, sqlite3, threading, time, hashlib
+import os, re, json, secrets, sqlite3, threading, time, hashlib, ipaddress
 from contextlib import contextmanager
 from functools import wraps
 from flask import Blueprint, request, jsonify, g, abort, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 
-ADMIN_EMAIL = os.environ.get('WAKEBACK_ADMIN', '').strip().lower()
-ENABLED = bool(ADMIN_EMAIL)
-TOKEN_DAYS = 365
+PLACEHOLDER_ADMINS = ('you@example.com',)      # what docker-compose.yml ships with: not an email anyone owns
+_admin_env = os.environ.get('WAKEBACK_ADMIN', '').strip().lower()
+ENABLED = bool(_admin_env)                     # accounts on (a placeholder still turns them on: never an open server by accident)
+ADMIN_EMAIL = '' if _admin_env in PLACEHOLDER_ADMINS else _admin_env
+TOKEN_DAYS = 365          # a sign-in not used for this long has run out (each use starts the clock again)
+# Behind the Cloudflare tunnel the server only ever sees the tunnel's address, and the sailor's real one comes in
+# a header. Headers are believed only when the connection itself comes from this machine or a private network
+# (the tunnel, the NAS's Docker bridge): anyone else could type whatever they like in them. WAKEBACK_TRUST_PROXY=0
+# never believes them (a server with its port open straight to the internet).
+TRUST_PROXY = os.environ.get('WAKEBACK_TRUST_PROXY', 'private').strip().lower() not in ('0', 'off', 'no', 'false', 'never')
 COOKIE = 'wb_token'
 EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 
@@ -88,13 +99,57 @@ def apply_admin_reset():
     """The admin locked out with nobody to ask: set WAKEBACK_ADMIN_RESET=<new password> on the server and
     restart it once. The admin account's password becomes that; then take the setting out again."""
     pw = os.environ.get('WAKEBACK_ADMIN_RESET', '')
-    if not (ENABLED and pw): return
+    if not (ADMIN_EMAIL and pw): return
     if len(pw) < MIN_PW:
         print(f'WAKEBACK_ADMIN_RESET ignored: the password needs at least {MIN_PW} characters'); return
-    with connect() as c:
-        n = c.execute('UPDATE users SET pw=?, status=\'active\' WHERE email=?', (generate_password_hash(pw), ADMIN_EMAIL)).rowcount
+    with transaction() as c:
+        r = c.execute('SELECT id, pw FROM users WHERE email=?', (ADMIN_EMAIL,)).fetchone()
+        n = 1 if r else 0
+        if r and not check_password_hash(r['pw'], pw):     # left in place over a restart: nothing to do the second time
+            c.execute('UPDATE users SET pw=?, status=\'active\' WHERE id=?', (generate_password_hash(pw), r['id']))
+            c.execute('DELETE FROM tokens WHERE user_id=?', (r['id'],))     # whoever was signed in with the old one is out
+        elif r:
+            c.execute('UPDATE users SET status=\'active\' WHERE id=?', (r['id'],))
     print(f'WAKEBACK_ADMIN_RESET: password set for {ADMIN_EMAIL}. Now remove WAKEBACK_ADMIN_RESET and restart.' if n
           else f'WAKEBACK_ADMIN_RESET: no account for {ADMIN_EMAIL} yet; create it in the app.')
+
+
+def ensure_admin():
+    """Make the admin account at start-up from WAKEBACK_ADMIN + WAKEBACK_ADMIN_PASSWORD, if it isn't there yet.
+    An admin account that already exists is left exactly as it is (its password too). If the email belongs to
+    an ordinary account, whoever holds the server's settings is the admin: it becomes the admin's, with this
+    password, and is signed out everywhere."""
+    if ENABLED and not ADMIN_EMAIL:
+        print('WAKEBACK_ADMIN is still the placeholder from docker-compose.yml: accounts are on but nobody is the admin. '
+              'Set it to your own email (and WAKEBACK_ADMIN_PASSWORD) and restart.')
+    pw = os.environ.get('WAKEBACK_ADMIN_PASSWORD', '')
+    if not (ADMIN_EMAIL and pw): return
+    if len(pw) < MIN_PW:
+        print(f'WAKEBACK_ADMIN_PASSWORD ignored: the password needs at least {MIN_PW} characters'); return
+    now = int(time.time() * 1000)
+    with transaction() as c:
+        r = c.execute('SELECT * FROM users WHERE email=?', (ADMIN_EMAIL,)).fetchone()
+        if not r:
+            c.execute('INSERT INTO users (email,name,pw,role,status,created) VALUES (?,?,?,?,?,?)',
+                      (ADMIN_EMAIL, 'Admin', generate_password_hash(pw), 'admin', 'active', now))
+            print(f'Admin account made for {ADMIN_EMAIL} (WAKEBACK_ADMIN_PASSWORD). Sign in and change the password.')
+        elif r['role'] != 'admin':
+            c.execute('UPDATE users SET role=\'admin\', status=\'active\', pw=? WHERE id=?', (generate_password_hash(pw), r['id']))
+            c.execute('DELETE FROM tokens WHERE user_id=?', (r['id'],))
+            print(f'{ADMIN_EMAIL} is now the admin, with the password from WAKEBACK_ADMIN_PASSWORD.')
+
+
+@contextmanager
+def transaction():
+    """Several statements that happen together or not at all (deleting an account, resetting a password)."""
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        try:
+            yield c
+        except BaseException:
+            c.execute('ROLLBACK'); raise
+        else:
+            c.execute('COMMIT')
 
 
 @contextmanager
@@ -149,18 +204,21 @@ def user_from_request():
     if not token: return user_from_puck_key(request.headers.get('X-Puck-Key', ''))
     now = int(time.time() * 1000)
     with connect() as c:
-        r = c.execute('SELECT u.*, t.last_used tlu FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=?', (_hash(token),)).fetchone()
+        r = c.execute('SELECT u.*, t.last_used tlu, t.created tcr FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=?', (_hash(token),)).fetchone()
         if not r: return None
+        if now - (r['tlu'] or r['tcr'] or 0) > TOKEN_DAYS * 86400 * 1000:
+            c.execute('DELETE FROM tokens WHERE hash=?', (_hash(token),))    # not used for a year: sign in again
+            return None
         if not r['tlu'] or now - r['tlu'] > TOUCH_MS:
             c.execute('UPDATE tokens SET last_used=? WHERE hash=?', (now, _hash(token)))
-    u = dict(r); u.pop('tlu', None)
+    u = dict(r); u.pop('tlu', None); u.pop('tcr', None)
     return u if r['status'] == 'active' else None
 
 
 # ---------------------------------------------------------------- puck keys
 
 def user_from_puck_key(key):
-    """The owner of a puck key (a puck checking in or uploading), or None if there's no such live key.
+    """The owner of a puck key (an upload sent with one), or None if there's no such live key.
     Leaves the key's row in g.puck_key so a route can check the key was issued for the puck in the request."""
     key = (key or '').strip()
     if not key: return None
@@ -172,22 +230,12 @@ def user_from_puck_key(key):
     return u
 
 
-def touch_puck_key(key, fw=None):
-    """A puck with this key checked in: note when, and its firmware. Returns the key's row or None."""
+def touch_puck_key(key):
+    """An upload came in with this key: note when (shown with the key in the app and on /admin)."""
     key = (key or '').strip()
-    if not key: return None
+    if not key: return
     with connect() as c:
-        r = c.execute('SELECT * FROM pucks WHERE hash=? AND revoked IS NULL', (_hash(key),)).fetchone()
-        if not r: return None
-        c.execute('UPDATE pucks SET last_seen=?, fw=COALESCE(?, fw) WHERE id=?', (int(time.time() * 1000), (fw or None) and str(fw)[:16], r['id']))
-    return dict(r)
-
-
-def puck_owners():
-    """{puck number: owner's public user} for every live key, for the dock's puck list."""
-    with connect() as c:
-        rows = c.execute('SELECT p.puck, u.* FROM pucks p JOIN users u ON u.id=p.user_id WHERE p.revoked IS NULL ORDER BY p.created').fetchall()
-    return {r['puck']: public_user(r) for r in rows}
+        c.execute('UPDATE pucks SET last_seen=? WHERE hash=? AND revoked IS NULL', (int(time.time() * 1000), _hash(key)))
 
 
 def _puck_row(r, with_owner=False):
@@ -250,7 +298,7 @@ def can_see(owner, user, friends):
     if not user: return False
     if user['role'] == 'admin': return True
     email = (owner or {}).get('email', '').lower() if isinstance(owner, dict) else ''
-    if not email: return True                      # club/dock tracks with no owner: everyone's
+    if not email: return True                      # club tracks with no owner: everyone's
     if email == user['email']: return True
     return (owner.get('visibility') or 'friends') != 'private' and email in friends
 
@@ -276,21 +324,57 @@ def _make_token(user_id, device):
 def _reply_with_token(user, token, want_cookie):
     resp = make_response(jsonify(token=token, user=public_user(user), status=user['status']))
     if want_cookie:
-        resp.set_cookie(COOKIE, token, max_age=TOKEN_DAYS * 86400, httponly=True, samesite='Lax', secure=request.is_secure)
+        resp.set_cookie(COOKIE, token, max_age=TOKEN_DAYS * 86400, httponly=True, samesite='Lax', secure=is_https())
     return resp
 
 
 # ---------------------------------------------------------------- brute-force brake
-# Password guessing is slowed two ways: per address (whoever is hammering) and per email (whoever is being
-# hammered). Failed attempts count; a success clears the email's count. In memory: gunicorn runs one worker.
-_attempts = {}            # key -> [t_ms, ...] of failures in the window
+# Password guessing is slowed three ways, all by counting failures in the last ten minutes (in memory: gunicorn
+# runs one worker):
+#   per address            whoever is hammering, whichever account they try
+#   per email + address    eight wrong tries at one account from one place and that place waits. Someone else's
+#                          wrong guesses never lock you out of your own account from your own phone.
+#   per email, everywhere  a much higher ceiling, for a guesser spread over many addresses
+# From the third wrong try in a row the wait between tries doubles (1 s, 2 s, 4 s ... a minute). Nothing here
+# sleeps: a refused try is answered at once with "wait", so guessing can't tie up the server's threads.
+_attempts = {}            # key -> [t, ...] of failures in the window
 _attempts_lock = threading.Lock()
-RATE_WINDOW_S, RATE_PER_IP, RATE_PER_EMAIL = 600, 20, 8
+RATE_WINDOW_S, RATE_PER_IP, RATE_PER_EMAIL, RATE_PER_EMAIL_ALL = 600, 20, 8, 200
+DELAY_FREE, DELAY_MAX_S = 2, 60      # wrong tries before the growing wait starts; the longest wait
+_DUMMY_PW = generate_password_hash(secrets.token_urlsafe(16))     # checked when there's no such account, so that takes as long
+
+
+# this machine, and the home/Docker network ranges (10.x, 172.16-31.x, 192.168.x, and their IPv6 kin)
+_LOCAL_NETS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7')]
+
+
+def _peer_trusted():
+    """Is the connection itself from this machine or a private network (the tunnel), so its headers can be believed?"""
+    if not TRUST_PROXY: return False
+    try: ip = ipaddress.ip_address(request.remote_addr or '')
+    except ValueError: return False
+    if getattr(ip, 'ipv4_mapped', None): ip = ip.ipv4_mapped
+    return any(ip.version == n.version and ip in n for n in _LOCAL_NETS)
 
 
 def client_ip():
-    return (request.headers.get('CF-Connecting-IP') or request.headers.get('X-Forwarded-For', '').split(',')[0].strip()
-            or request.remote_addr or '?')
+    """The address the request really came from. An IPv6 address counts as its /64 (one household has billions)."""
+    ip = request.remote_addr or '?'
+    if _peer_trusted():
+        fwd = (request.headers.get('CF-Connecting-IP') or request.headers.get('X-Forwarded-For', '').split(',')[-1]).strip()
+        try: ip = str(ipaddress.ip_address(fwd))          # only ever a real address: this goes in the audit log
+        except ValueError: pass
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6 and not a.ipv4_mapped: ip = str(ipaddress.ip_network(f'{a}/64', strict=False).network_address) + '/64'
+    except ValueError: pass
+    return ip
+
+
+def is_https():
+    """Did the sailor's browser use https? Behind the tunnel the server itself only sees plain http."""
+    if request.is_secure: return True
+    return _peer_trusted() and request.headers.get('X-Forwarded-Proto', '').split(',')[0].strip().lower() == 'https'
 
 
 def _too_many(keys):
@@ -302,6 +386,10 @@ def _too_many(keys):
             _attempts[key] = hits
             if len(hits) >= limit:
                 return True, int(RATE_WINDOW_S - (now - hits[0])) + 1
+            # the growing wait, for the email + address pair only
+            if key.startswith('ea:') and len(hits) > DELAY_FREE:
+                wait = min(DELAY_MAX_S, 2 ** (len(hits) - DELAY_FREE - 1)) - (now - hits[-1])
+                if wait > 0: return True, int(wait) + 1
         # tidy the odd stale key so this never grows without bound
         if len(_attempts) > 5000:
             for k in [k for k, v in _attempts.items() if not v or now - v[-1] > RATE_WINDOW_S]: _attempts.pop(k, None)
@@ -316,27 +404,38 @@ def _failed(keys):
 
 
 def _cleared(email):
+    """The right password, from here: this place's wrong tries at this account are forgotten, and the try just
+    counted against the address is taken back."""
+    ip = client_ip()
     with _attempts_lock:
-        _attempts.pop('e:' + email, None)
+        _attempts.pop(f'ea:{email}|{ip}', None)
+        for k in ('ip:' + ip, 'e:' + email):
+            if _attempts.get(k): _attempts[k].pop()
 
 
 def _rate_keys(email):
-    return [('ip:' + client_ip(), RATE_PER_IP), ('e:' + email, RATE_PER_EMAIL)]
+    ip = client_ip()
+    return [('ip:' + ip, RATE_PER_IP), (f'ea:{email}|{ip}', RATE_PER_EMAIL), ('e:' + email, RATE_PER_EMAIL_ALL)]
 
 
-def _check_password_limited(email, pw):
+def _wait_text(wait):
+    if wait < 90: return f'Too many tries. Wait {wait} second{"" if wait == 1 else "s"} and try again'
+    return f'Too many tries. Wait {wait // 60} minutes and try again'
+
+
+def _check_password_limited(email, pw, wrong=('Wrong email or password', 401)):
     """The user row if the password is right; a (json, status) reply otherwise — including 'slow down'."""
+    email = email[:200]
     keys = _rate_keys(email)
     over, wait = _too_many(keys)
     if over:
-        audit('login_blocked', email, {'ip': client_ip()})
-        return None, (jsonify(error=f'Too many tries. Wait {max(1, wait // 60)} minute{"s" if wait > 120 else ""} and try again'), 429)
+        audit('login_blocked', email[:120], {'ip': client_ip()})
+        return None, (jsonify(error=_wait_text(wait), wait_s=wait), 429)
+    _failed(keys)       # counted before the (slow) password check, so a burst of guesses at once can't all get one
     with connect() as c:
         r = c.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
-    if not r or not check_password_hash(r['pw'], pw):
-        _failed(keys)
-        time.sleep(0.5)
-        return None, (jsonify(error='Wrong email or password'), 401)
+    if not check_password_hash(r['pw'] if r else _DUMMY_PW, pw) or not r:
+        return None, (jsonify(error=wrong[0]), wrong[1])
     _cleared(email)
     return dict(r), None
 
@@ -355,14 +454,22 @@ def signup():
     if not name: return jsonify(error='What should we call you?'), 400
     bad = _pw_error(pw)
     if bad: return bad
-    with connect() as c:
-        if c.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
-            return jsonify(error='There\'s already an account for that email. Log in instead.'), 409
-        admin = email == ADMIN_EMAIL          # only the configured admin email ever becomes admin by signing up
-        status = 'active' if admin or setting('auto_approve', False) else 'pending'
-        cur = c.execute('INSERT INTO users (email,name,pw,role,status,created) VALUES (?,?,?,?,?,?)',
-                        (email, name, generate_password_hash(pw), 'admin' if admin else 'user', status, int(time.time() * 1000)))
-        user = dict(c.execute('SELECT * FROM users WHERE id=?', (cur.lastrowid,)).fetchone())
+    # Saying "already an account" does tell a stranger that email is registered. It stays: with no email service
+    # there is no other way to tell someone who has forgotten they signed up, and sign-ups are limited per address.
+    taken = (jsonify(error='There\'s already an account for that email. Log in instead.'), 409)
+    auto = setting('auto_approve', False); pw_hash = generate_password_hash(pw)
+    try:
+        with transaction() as c:
+            if c.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone(): return taken
+            # The admin email makes the admin by signing up only on a brand new server (no accounts at all). After
+            # that it is an ordinary sign-up: the admin is made with WAKEBACK_ADMIN_PASSWORD, or by another admin.
+            admin = bool(ADMIN_EMAIL) and email == ADMIN_EMAIL and not c.execute('SELECT 1 FROM users LIMIT 1').fetchone()
+            status = 'active' if admin or auto else 'pending'
+            cur = c.execute('INSERT INTO users (email,name,pw,role,status,created) VALUES (?,?,?,?,?,?)',
+                            (email, name, pw_hash, 'admin' if admin else 'user', status, int(time.time() * 1000)))
+            user = dict(c.execute('SELECT * FROM users WHERE id=?', (cur.lastrowid,)).fetchone())
+    except sqlite3.IntegrityError:
+        return taken                          # two sign-ups for one email at the same moment: the second is told as usual
     audit('signup', email, {'status': status}, user=user)
     if status != 'active':
         return jsonify(status='pending', user=public_user(user),
@@ -422,12 +529,14 @@ def status():
 def change_password():
     b = request.get_json(silent=True) or {}
     u = current_user()
-    with connect() as c:
-        r = c.execute('SELECT pw FROM users WHERE id=?', (u['id'],)).fetchone()
-        if not check_password_hash(r['pw'], str(b.get('old', ''))): return jsonify(error='Current password is wrong'), 400
-        bad = _pw_error(b.get('new'))
-        if bad: return bad
+    _, bad = _check_password_limited(u['email'], str(b.get('old', '')), wrong=('Current password is wrong', 400))
+    if bad: return bad
+    bad = _pw_error(b.get('new'))
+    if bad: return bad
+    with transaction() as c:
         c.execute('UPDATE users SET pw=? WHERE id=?', (generate_password_hash(str(b['new'])), u['id']))
+        # every other phone and browser signed in with the old password is signed out; this one stays in
+        c.execute('DELETE FROM tokens WHERE user_id=? AND hash!=?', (u['id'], _hash(_token_from_request())))
     audit('password_changed', u['email'])
     return jsonify(ok=True)
 
@@ -463,20 +572,21 @@ def forgot():
 @require_account
 def reset_password():
     b = request.get_json(silent=True) or {}
-    email, new = str(b.get('email', '')).strip().lower(), str(b.get('new', ''))
+    email, new = str(b.get('email', '')).strip().lower()[:200], str(b.get('new', ''))
     code = ''.join(ch for ch in str(b.get('code', '')).upper() if ch.isalnum())
     keys = _rate_keys(email)
     over, wait = _too_many(keys)
-    if over: return jsonify(error=f'Too many tries. Wait {max(1, wait // 60)} minutes and try again'), 429
+    if over: return jsonify(error=_wait_text(wait), wait_s=wait), 429
     bad = _pw_error(new)
     if bad: return bad
-    with connect() as c:
+    pw_hash = generate_password_hash(new)
+    with transaction() as c:      # the new password, signing out and using up the code: all or nothing
         r = c.execute('SELECT r.*, u.email FROM resets r JOIN users u ON u.id=r.user_id WHERE u.email=?', (email,)).fetchone()
         ok = bool(r and r['code'] and code and r['expires'] and r['expires'] > time.time() * 1000 and secrets.compare_digest(r['code'], _hash(code)))
         if not ok:
-            _failed(keys); time.sleep(0.5)
+            _failed(keys)
             return jsonify(error='That code isn\'t right, or it has run out. Ask the admin for a new one.'), 400
-        c.execute('UPDATE users SET pw=? WHERE id=?', (generate_password_hash(new), r['user_id']))
+        c.execute('UPDATE users SET pw=? WHERE id=?', (pw_hash, r['user_id']))
         c.execute('DELETE FROM tokens WHERE user_id=?', (r['user_id'],))     # signed out everywhere: sign in again with the new one
         c.execute('DELETE FROM resets WHERE id=?', (r['id'],))
         user = dict(c.execute('SELECT * FROM users WHERE id=?', (r['user_id'],)).fetchone())
@@ -535,16 +645,12 @@ def check_can_delete(user, password):
     """None if this account may be deleted with this password, else the (json, status) reply."""
     if user['role'] == 'admin':
         return jsonify(error='The admin account can\'t be deleted from the app: it runs the server. Make someone else admin first.'), 400
-    with connect() as c:
-        r = c.execute('SELECT pw FROM users WHERE id=?', (user['id'],)).fetchone()
-    if not r or not check_password_hash(r['pw'], password):
-        time.sleep(0.5)
-        return jsonify(error='That password is wrong'), 400
-    return None
+    _, bad = _check_password_limited(user['email'], password, wrong=('That password is wrong', 400))
+    return bad
 
 
 def delete_account(user):
-    with connect() as c:
+    with transaction() as c:      # the account and everything hanging off it go together
         for q in ('DELETE FROM tokens WHERE user_id=?', 'DELETE FROM resets WHERE user_id=?'):
             c.execute(q, (user['id'],))
         c.execute('DELETE FROM friends WHERE a=? OR b=?', (user['id'], user['id']))
@@ -599,7 +705,10 @@ def friend_request():
                 return jsonify(ok=True, status='pending', name=other['name'], message='Already asked; waiting for them')
         else:
             accepted = False
-            c.execute('INSERT INTO friends (a,b,requested_by,status,created) VALUES (?,?,?,?,?)', (a, b, me_['id'], 'pending', int(time.time() * 1000)))
+            try:
+                c.execute('INSERT INTO friends (a,b,requested_by,status,created) VALUES (?,?,?,?,?)', (a, b, me_['id'], 'pending', int(time.time() * 1000)))
+            except sqlite3.IntegrityError:    # asked twice at the same moment (or they asked just now): it's there
+                return jsonify(ok=True, status='pending', name=other['name'], message='Already asked; waiting for them')
     audit('friend_accept' if accepted else 'friend_request', other['email'])
     return jsonify(ok=True, status='accepted' if accepted else 'pending', name=other['name'])
 
@@ -651,7 +760,10 @@ def admin_users():
 def admin_user(uid):
     b = request.get_json(silent=True) or {}
     me_ = current_user()
-    with connect() as c:
+    if b.get('password'):
+        bad = _pw_error(b['password'])
+        if bad: return bad
+    with transaction() as c:      # a new password and signing them out happen together
         r = c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone()
         if not r: abort(404)
         changes = {}
@@ -665,10 +777,10 @@ def admin_user(uid):
         if str(b.get('name', '')).strip():
             c.execute('UPDATE users SET name=? WHERE id=?', (str(b['name']).strip()[:40], uid)); changes['name'] = str(b['name']).strip()[:40]
         if b.get('password'):
-            bad = _pw_error(b['password'])
-            if bad: return bad
             c.execute('UPDATE users SET pw=? WHERE id=?', (generate_password_hash(str(b['password'])), uid))
-            c.execute('DELETE FROM tokens WHERE user_id=?', (uid,)); changes['password'] = 'reset'
+            # signed out everywhere (the admin changing their own stays signed in here)
+            c.execute('DELETE FROM tokens WHERE user_id=? AND hash!=?', (uid, _hash(_token_from_request()) if uid == me_['id'] else ''))
+            changes['password'] = 'reset'
         if b.get('sign_out'):
             c.execute('DELETE FROM tokens WHERE user_id=?', (uid,)); changes['sign_out'] = True
         user = dict(c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone())
