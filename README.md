@@ -57,6 +57,8 @@ Settings (environment variables):
 | Variable | What | Default |
 |---|---|---|
 | `WAKEBACK_ADMIN` | your email: turns accounts on, and the account with this email is the admin (`/admin`) | off |
+| `WAKEBACK_ADMIN_PASSWORD` | on a brand-new server: creates the admin account with this password at start-up (an existing admin is left alone) | none |
+| `WAKEBACK_TRUST_PROXY` | `0`: don't believe the Cloudflare/proxy headers for the caller's address and https (they are only believed from the tunnel on the same machine or network anyway) | 1 |
 | `WAKEBACK_ADMIN_RESET` | locked out? a new admin password, applied once at start-up; then remove it | none |
 | `WAKEBACK_DEBUG` | `1`: Flask's debugger and auto-reload when run as `python server/app.py` (dev only) | 0 |
 | `PORT` | the port `python server/app.py` listens on | 5000 |
