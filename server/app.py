@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """WakeBack server.
 
-Runs in Docker on the NAS (gunicorn), on a club dock Pi, or on your laptop for development. It:
-  - serves the viewer at /, the dock page at /dock, the admin page at /admin, the phone recorder at /record
+Runs in Docker on the NAS (gunicorn), or on your laptop for development. Pucks talk to their owner's phone
+over Bluetooth; the phone app (and the browser) talk to this. It:
+  - serves the viewer at /, the admin page at /admin, the phone recorder at /record
   - lists sessions (folders of track files) at /api/sessions
   - serves track files from data/sessions/<date>_<venue>/<file>
-  - accepts uploads from pucks and browsers at POST /api/upload (multipart, field "file")
-  - stores who sailed which puck, per session, at /api/sessions/<session>/crew
+  - accepts uploads from the app and browsers at POST /api/upload (multipart, field "file")
+  - stores who sailed which boat, per session, at /api/sessions/<session>/crew
   - files each track under a session = sailing date + venue ("2026-09-20_southport-sc"), with the venue
     found from where the track starts (data/venues.json), and records its owner (whose puck/phone sent
     it) separately from the sailor (who was in the boat)
 
 Run:  python server/app.py            (http://localhost:5000)
 """
-import os, re, json, threading, time, shutil, socket, subprocess, uuid
+import os, re, json, math, threading, time, shutil, uuid
 from datetime import datetime, timezone
-from functools import wraps
 from flask import Flask, request, jsonify, send_from_directory, abort, g
+from flask.json.provider import DefaultJSONProvider
 from werkzeug.exceptions import HTTPException
 import accounts, stats as trackstats
 from accounts import require_user, current_user, can_see, can_edit, friend_emails, is_admin
@@ -27,23 +28,45 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, 'data')
 SESSIONS = os.path.join(DATA, 'sessions')
 VIEWER = os.path.join(ROOT, 'viewer')
-PUCKS = os.path.join(DATA, 'pucks.json')
 VENUES = os.path.join(DATA, 'venues.json')
-FLEET = int(os.environ.get('WAKEBACK_FLEET', '0') or 0)          # how many pucks the club has, so ones never seen still get a row
-WIFI_SSID = os.environ.get('WAKEBACK_WIFI', 'wakeback')          # the dock Pi's own WiFi that pucks join (shown on the Dock page)
-DOCK_OWNER = os.environ.get('WAKEBACK_OWNER', '')                # owner for pucks with none set, e.g. "Southport SC"
-UPLINK_IF = os.environ.get('WAKEBACK_UPLINK_IF', 'wlan1')        # USB WiFi dongle for the club/home network; onboard wlan0 runs the dock's own WiFi
-HAVE_NMCLI = bool(shutil.which('nmcli'))                         # NetworkManager (the Pi): the Dock page can change WiFi
-DEMO_WIFI = os.environ.get('WAKEBACK_DEMO_WIFI', '0') == '1'      # made-up networks so the WiFi screens can be tried in VS Code
 DEBUG = os.environ.get('WAKEBACK_DEBUG', '0') == '1'             # Flask's debugger: dev only, never on a server people can reach
-ONLINE_SECS = 180     # a docked puck checks in about once a minute; three missed = gone
-BOOT = time.time()
+MAX_UPLOAD = 64 * 1024 * 1024    # a whole day at 10 Hz is about 30 MB of CSV; anything bigger isn't a track
 lock = threading.Lock()   # one process (gunicorn --workers 1): this keeps the JSON sidecars consistent
 
+
+def _no_const(name):
+    raise ValueError(f'{name} is not JSON')
+
+
+def _finite(text):
+    x = float(text)
+    if not math.isfinite(x): raise ValueError('number too big')
+    return x
+
+
+class StrictJSON(DefaultJSONProvider):
+    """JSON coming in may not hold NaN, Infinity or a number too big to hold (1e999): none of them can be
+    stored and read back, and one in a saved course would break the page for everyone. Such a body counts
+    as no body at all, so the route answers 400 as for any other rubbish."""
+    def loads(self, s, **kw):
+        kw.setdefault('parse_constant', _no_const); kw.setdefault('parse_float', _finite)
+        return super().loads(s, **kw)
+
+
 app = Flask(__name__, static_folder=None)
+app.json = StrictJSON(app)
+app.config['MAX_CONTENT_LENGTH'] = MAX_UPLOAD
 accounts.init(DATA)
+accounts.ensure_admin()
 accounts.apply_admin_reset()
 app.register_blueprint(accounts.bp)
+
+
+@app.after_request
+def no_sniffing(resp):
+    """Browsers take our word for what a file is, rather than guessing from its contents."""
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    return resp
 
 
 @app.errorhandler(HTTPException)
@@ -65,6 +88,7 @@ def api_crash(e):
 # ---------- small helpers ----------
 SAFE_RE = re.compile(r'^[A-Za-z0-9._ -]+$')
 PUCK_RE = re.compile(r'puck[_ -]?(\d+)', re.I)
+PUCK_FIELD_RE = re.compile(r'^puck[_ -]?\d{1,2}$', re.I)     # the upload form's "puck": only ever this, it goes on a file name
 SESSION_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})(?:_([a-z0-9-]+))?$')
 UNKNOWN_VENUE = 'unknown'
 
@@ -116,27 +140,92 @@ def session_dir(day):
     return d
 
 
+def my_friends():
+    """The caller's friends' emails, looked up once per request."""
+    if not hasattr(g, 'friends'): g.friends = friend_emails(current_user())
+    return g.friends
+
+
+def inside(path, folder):
+    """Is this path really inside that folder, once every ".." and link is followed?"""
+    return os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)
+
+
+def key_tracks(key, files):
+    """The tracks a sailor's name or a correction is about. They're kept per session under the file's name, or
+    under "puck3" for a puck's files (so one name covers both of a puck's files that day)."""
+    return [f for f in files if f == key or puck_of(f) == key]
+
+
+class View:
+    """One session as this caller may see it. A session folder is shared by everyone who sailed there that day,
+    friends or not, so everything in it that is about one track (the sailor's name, corrections to its tacks)
+    is only for the people who may see that track."""
+    def __init__(self, day):
+        self.day, self.d = day, session_dir(day)
+        self.files, self.owners = session_tracks(self.d), owners_of(day)
+        self.all = not accounts.ENABLED or is_admin()          # the admin (or no accounts): everything
+        user = current_user(); friends = my_friends() if not self.all else set()
+        self.seen = set(self.files) if self.all else {f for f in self.files if can_see(self.owners.get(f), user, friends)}
+        self.mine = set(self.files) if self.all else {f for f in self.seen if can_edit(self.owners.get(f))}
+
+    def sees(self, key):
+        """May they see what's kept under this key? Only if they can see every track it is about."""
+        if self.all: return True
+        t = key_tracks(key, self.files)
+        return bool(t) and all(f in self.seen for f in t)
+
+    def edits(self, key):
+        """May they change it? It has to be about a track of their own as well."""
+        return self.all or (self.sees(key) and any(f in self.mine for f in key_tracks(key, self.files)))
+
+    def course_is_theirs(self, what):
+        """May they change or remove something already saved for this day (what: 'races', 'marks', 'lines',
+        'gun' or 'weather')? Adding is always fine for someone with a track here; this is about undoing someone
+        else's work. Yes if there is nobody here they can't see (friends share a day's course, as ever), if
+        they saved it themselves, or if it was saved by someone whose track here they can see. Not if it was
+        saved by a stranger who happened to sail here the same day."""
+        if self.all or set(self.files) <= self.seen: return True
+        by = read_json(os.path.join(self.d, 'edits.json'), {})
+        by = str(by.get(what) or '').lower() if isinstance(by, dict) else ''
+        if not by or by == current_user()['email']: return True     # (not recorded: saved before the server kept note)
+        theirs = [f for f in self.files if str((self.owners.get(f) or {}).get('email') or '').lower() == by]
+        return not theirs or any(f in self.seen for f in theirs)
+
+    def note_course(self, whats):
+        """Remember who saved these parts of the day (edits.json), for course_is_theirs. Call with `lock` held."""
+        if not accounts.ENABLED or not whats: return
+        p = os.path.join(self.d, 'edits.json'); by = read_json(p, {})
+        if not isinstance(by, dict): by = {}
+        for w in whats: by[w] = current_user()['email']
+        write_json(p, by)
+
+
 def session_access(day, edit=False):
-    """The session's folder if this viewer may see a track in it (or change one, with edit); otherwise 404 (or
-    403 when they can see it but not change it). The admin may do anything; without accounts, anyone may."""
-    d = session_dir(day)
-    if not accounts.ENABLED or is_admin(): return d
-    owners = owners_of(day); user = current_user(); friends = friend_emails(user)
-    files = session_tracks(d)
-    if not any(can_see(owners.get(f), user, friends) for f in files): abort(404)
-    if edit and not any(can_edit(owners.get(f)) for f in files): abort(403, 'Only the owner of a track here (or the admin) can change this session')
-    return d
+    """The session as this viewer may see it, if they may see a track in it (or change one, with edit); otherwise
+    404 (or 403 when they can see it but not change it). The admin may do anything; without accounts, anyone may."""
+    v = View(day)
+    if v.all: return v
+    if not v.seen: abort(404)
+    if edit and not v.mine: abort(403, 'Only the owner of a track here (or the admin) can change this session')
+    return v
 
 
-def require_admin_if_accounts(f):
-    """Dock settings (WiFi): anyone on a club Pi without accounts; the admin only once accounts are on."""
-    @wraps(f)
-    def w(*a, **k):
-        if accounts.ENABLED and not is_admin():
-            if not current_user(): return jsonify(error='Please sign in', login=True), 401
-            return jsonify(error='Admin only'), 403
-        return f(*a, **k)
-    return w
+def forget_track(d, name):
+    """A track has gone: its owner record, and the sailor's name and corrections kept for it, go too (so they
+    can't turn up on someone else's file of the same name later). Call with `lock` held."""
+    op = os.path.join(d, 'owners.json'); owners = read_json(op, {})
+    if isinstance(owners, dict) and name in owners: owners.pop(name); write_json(op, owners)
+    left = session_tracks(d)
+    gone = [k for k in (name, puck_of(name)) if k and not key_tracks(k, left)]
+    cp = os.path.join(d, 'crew.json'); crew = read_json(cp, {})
+    if isinstance(crew, dict) and any(k in crew for k in gone):
+        for k in gone: crew.pop(k, None)
+        write_json(cp, crew)
+    mp = os.path.join(d, 'meta.json'); meta = read_json(mp, {})
+    if isinstance(meta, dict) and isinstance(meta.get('fixes'), list):
+        kept = [f for f in meta['fixes'] if not (isinstance(f, dict) and f.get('k') in gone)]
+        if len(kept) != len(meta['fixes']): meta['fixes'] = kept; write_json(mp, meta)
 
 
 def first_timestamp(path):
@@ -198,15 +287,6 @@ def save_venues(vs):
     write_json(VENUES, vs)
 
 
-def load_pucks():
-    m = read_json(PUCKS, {})
-    return m if isinstance(m, dict) else {}
-
-
-def save_pucks(m):
-    write_json(PUCKS, m)
-
-
 def slug(name):
     return re.sub(r'-+', '-', re.sub(r'[^a-z0-9]+', '-', name.lower())).strip('-')[:30] or 'venue'
 
@@ -255,12 +335,6 @@ def migrate_date_folders():
                     shutil.copyfile(os.path.join(src, j), os.path.join(dst, j))
         for f in os.listdir(src): os.remove(os.path.join(src, f))
         os.rmdir(src)
-    if moved:
-        m = load_pucks()
-        for r in m.values():
-            lu = r.get('last_upload')
-            if lu and (lu.get('session'), lu.get('file')) in moved: lu['session'] = moved[(lu['session'], lu['file'])]
-        save_pucks(m)
     return len(moved)
 
 
@@ -273,11 +347,6 @@ def index():
 @app.get('/viewer/<path:p>')
 def viewer_static(p):
     return send_from_directory(VIEWER, p)
-
-
-@app.get('/dock')
-def dock_page():
-    return send_from_directory(VIEWER, 'dock.html')
 
 
 @app.get('/record')
@@ -333,13 +402,18 @@ def track(day, name):
     d = session_dir(day)
     if not is_track(name) or not os.path.isfile(os.path.join(d, name)): abort(404)
     if not can_see(owners_of(day).get(name), current_user(), friend_emails(current_user())): abort(404)
-    return send_from_directory(d, name)
+    # A track is somebody's upload: it goes out as a plain download, never as a page. A ".gpx" full of script
+    # opened in a browser tab must not run as part of this site (the viewer and the app only fetch the bytes).
+    resp = send_from_directory(d, name, mimetype='application/octet-stream', as_attachment=True)
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Content-Security-Policy'] = "sandbox; default-src 'none'"
+    return resp
 
 
 @app.post('/api/upload')
 @require_user
 def upload():
-    """Pucks and the browser both post here. Field: file. Optional: puck (e.g. 'puck3'), owner_name,
+    """The app and the browser both post here. Field: file. Optional: puck (e.g. 'puck3'), owner_name,
     owner_email, visibility, boat."""
     f = request.files.get('file')
     if not f or not f.filename: return jsonify(error='no file'), 400
@@ -347,7 +421,12 @@ def upload():
     name = re.sub(r'[^A-Za-z0-9._ -]+', '_', os.path.basename(f.filename)).strip(' ._') or 'track.gpx'
     if not is_track(name):
         return jsonify(error='That file isn\'t a GPX or CSV track. In your sailing app, look for "Export GPX".'), 400
-    puck = request.form.get('puck', '')
+    if len(name) > 100:
+        base, ext = os.path.splitext(name); name = (base[:96].rstrip(' ._') or 'track') + ext
+    # "puck" goes on the front of the file name, so it is only ever "puck3" (anything else is ignored: it used
+    # to be taken as typed, and "../../viewer/x" put the file outside the sessions folder)
+    puck = request.form.get('puck', '').strip()
+    if not PUCK_FIELD_RE.match(puck): puck = ''
     owner_name = request.form.get('owner_name', '').strip()[:40]
     owner_email = request.form.get('owner_email', '').strip()[:120].lower()
     visibility = 'private' if request.form.get('visibility') == 'private' else 'friends'
@@ -359,44 +438,50 @@ def upload():
     key_row = getattr(g, 'puck_key', None)
     key_mismatch = bool(key_row and pk and key_row['puck'] != int(pk[4:]))
     if key_mismatch: app.logger.warning('Upload of %s with a key issued for puck%s: key ignored for ownership', name, key_row['puck'])
+    elif key_row: accounts.touch_puck_key(request.headers.get('X-Puck-Key', ''))
     if accounts.ENABLED:
-        u, known = current_user(), accounts.users_by_email()
+        u = current_user()
         if key_mismatch:
             owner_name, owner_email = '', ''
-        # the track belongs to whoever's signed in, unless it's a friend's own puck (a known account)
-        elif not (owner_email and owner_email in known and owner_email != u['email']):
-            owner_name, owner_email = u['name'], u['email']
-        else:
+        # The track belongs to whoever's signed in. It can be filed as someone else's only when that someone is
+        # an accepted friend (their puck, your phone) or you're the admin. Any other email, real or not, is
+        # quietly ignored, so this can't be used to plant tracks on people or to find out who has an account.
+        elif owner_email and owner_email != u['email'] and (is_admin() or owner_email in friend_emails(u)) \
+                and owner_email in (known := accounts.users_by_email()):
             owner_name = known[owner_email]['name']
+        else:
+            owner_name, owner_email = u['name'], u['email']
     tmp = os.path.join(SESSIONS, f'.incoming_{uuid.uuid4().hex}{os.path.splitext(name)[1].lower()}')
     try:
         f.save(tmp)
-        when = first_timestamp(tmp) or datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc); when = first_timestamp(tmp) or now
+        if not 2000 <= when.year <= 2100: when = now          # a nonsense date in the file: file it under today
         with lock:
             vid = venue_for(first_fix(tmp))
             day = f"{when.strftime('%Y-%m-%d')}_{vid}"
-            dest_dir = os.path.join(SESSIONS, day); os.makedirs(dest_dir, exist_ok=True)
+            dest_dir = os.path.join(SESSIONS, day)
+            if not SESSION_RE.match(day) or not inside(dest_dir, SESSIONS): abort(400, 'That track can\'t be filed')
+            os.makedirs(dest_dir, exist_ok=True)
             dest = os.path.join(dest_dir, name)
             base, ext = os.path.splitext(name); n = 1
             while os.path.exists(dest):
                 n += 1; dest = os.path.join(dest_dir, f'{base}-{n}{ext}')
+            # belt and braces: whatever the name is made of, the file lands in its session folder or nowhere
+            if not inside(dest, dest_dir): abort(400, 'That file name can\'t be used')
+            others = session_tracks(dest_dir)
             os.replace(tmp, dest)
             fname = os.path.basename(dest)
-            if pk:
-                m = load_pucks(); r = m.setdefault(pk, {})
-                r['last_upload'] = {'time': int(time.time() * 1000), 'session': day, 'file': fname, 'bytes': os.path.getsize(dest)}
-                save_pucks(m)
-                if not owner_name and r.get('owner'): owner_name, owner_email = r['owner'].get('name', ''), r['owner'].get('email', '')
-            if not owner_name and DOCK_OWNER: owner_name = DOCK_OWNER
             # owner: whose puck/phone sent it (can edit/delete it later). Sailor: who was in the boat (crew).
             if owner_name:
                 op = os.path.join(dest_dir, 'owners.json'); owners = read_json(op, {})
+                if not isinstance(owners, dict): owners = {}
                 owners[fname] = {'name': owner_name, **({'email': owner_email} if owner_email else {}), 'visibility': visibility, **({'boat': boat} if boat else {})}
                 write_json(op, owners)
-                # the owner's own track: name the boat after them unless someone's said otherwise
-                if owner_name != DOCK_OWNER:
-                    cp = os.path.join(dest_dir, 'crew.json'); crew = read_json(cp, {})
-                    if not crew.get(pk or fname): crew[pk or fname] = owner_name; write_json(cp, crew)
+                # the owner's own track: name the boat after them unless someone's said otherwise (a name left
+                # behind under this key with no track to go with it doesn't count)
+                cp = os.path.join(dest_dir, 'crew.json'); crew = read_json(cp, {})
+                if not isinstance(crew, dict): crew = {}
+                if not crew.get(pk or fname) or not key_tracks(pk or fname, others): crew[pk or fname] = owner_name; write_json(cp, crew)
     finally:
         if os.path.exists(tmp): os.remove(tmp)
     if accounts.ENABLED: accounts.audit('upload', f'{day}/{fname}', {'owner': owner_email})
@@ -409,12 +494,10 @@ def delete_track(day, name):
     if not SAFE.match(name): abort(400)
     d = session_dir(day); p = os.path.join(d, name)
     if not is_track(name) or not os.path.isfile(p): abort(404)
-    op = os.path.join(d, 'owners.json')
     with lock:
-        owners = read_json(op, {})
-        if not can_edit(owners.get(name)): return jsonify(error='Only the owner (or the admin) can remove this track'), 403
+        if not can_edit(owners_of(day).get(name)): return jsonify(error='Only the owner (or the admin) can remove this track'), 403
         os.remove(p)
-        if name in owners: owners.pop(name); write_json(op, owners)
+        forget_track(d, name)
     if accounts.ENABLED: accounts.audit('delete_track', f'{day}/{name}')
     return jsonify(ok=True)
 
@@ -505,8 +588,8 @@ def clean_weather(w):
         try:
             t, d, s = int(p[0]), float(p[1]) % 360, float(p[2])
             g_ = float(p[3]) if len(p) > 3 and p[3] is not None else None
-            if 0 <= s <= 200 and (g_ is None or 0 <= g_ <= 250): pts.append([t, d, s, g_])
-        except (TypeError, ValueError, IndexError, KeyError): pass
+            if math.isfinite(d) and 0 <= s <= 200 and (g_ is None or 0 <= g_ <= 250): pts.append([t, d, s, g_])
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError): pass
     if not pts: return None
     out = {'src': str(w.get('src', ''))[:40], 'pts': pts}
     try:
@@ -514,61 +597,83 @@ def clean_weather(w):
         if valid_pos(lat, lon): out['lat'], out['lon'] = lat, lon
     except (KeyError, TypeError, ValueError): pass
     try: out['got'] = int(w['got'])
-    except (KeyError, TypeError, ValueError): pass
+    except (KeyError, TypeError, ValueError, OverflowError): pass
     return out
 
 
 def clean_gun(v):
     try: return int(v) if v else None
-    except (TypeError, ValueError): return None
+    except (TypeError, ValueError, OverflowError): return None
 
 
 # ---------- session meta: whole-session marks and your corrections to tacks/gybes/marks ----------
+# A session's course, races and wind are for everyone with a track in it. Corrections ("fixes") and sailors'
+# names are each about one track, and only go to (and are only changed by) the people who may see that track.
+COURSE_PARTS = ('marks', 'lines', 'gun', 'weather')
+NOT_YOURS = 'Someone else here set this up. You can add to it, but only they (or the admin) can change what they saved'
+
+
+def _fix_key(f):
+    return str(f.get('k', '')) if isinstance(f, dict) else ''
+
+
 @app.get('/api/sessions/<day>/meta')
 @require_user
 def get_meta(day):
-    d = session_access(day)
-    got = read_json(os.path.join(d, 'meta.json'), {})
-    return jsonify(got if isinstance(got, dict) else {})
+    v = session_access(day)
+    got = read_json(os.path.join(v.d, 'meta.json'), {})
+    if not isinstance(got, dict): got = {}
+    if isinstance(got.get('fixes'), list): got['fixes'] = [f for f in got['fixes'] if v.sees(_fix_key(f))]
+    return jsonify(got)
 
 
 @app.put('/api/sessions/<day>/meta')
 @require_user
 def put_meta(day):
-    d = session_access(day, edit=True)
+    v = session_access(day, edit=True)
     body = request.get_json(silent=True)
     if not isinstance(body, dict): return jsonify(error='expected an object'), 400
     fixes = []
     for f in (body.get('fixes') if isinstance(body.get('fixes'), list) else [])[:2000]:
         try:
             if f['kind'] in ('Tack', 'Gybe', 'Mark', 'none'): fixes.append({'k': str(f['k'])[:80], 't': int(f['t']), 'kind': f['kind']})
-        except (KeyError, TypeError, ValueError): pass
+        except (KeyError, TypeError, ValueError, OverflowError): pass
     clean = {'marks': clean_marks(body.get('marks')), 'fixes': fixes, 'lines': clean_lines(body.get('lines'))}
     gun = clean_gun(body.get('gun'))
     if gun: clean['gun'] = gun
     wx = clean_weather(body.get('weather'))
     if wx: clean['weather'] = wx
-    with lock: write_json(os.path.join(d, 'meta.json'), clean)
-    return jsonify(clean)
+    with lock:
+        mp = os.path.join(v.d, 'meta.json'); cur = read_json(mp, {})
+        if not isinstance(cur, dict): cur = {}
+        if not v.all:
+            # corrections to tracks they can't see were never sent to them: those stay exactly as they are
+            hidden = [f for f in (cur.get('fixes') if isinstance(cur.get('fixes'), list) else []) if not v.sees(_fix_key(f))]
+            clean['fixes'] = hidden + [f for f in clean['fixes'] if v.sees(f['k'])]
+        differs = [k for k in COURSE_PARTS if (clean.get(k) or None) != (cur.get(k) or None)]
+        if not all(v.course_is_theirs(k) for k in differs if cur.get(k)): return jsonify(error=NOT_YOURS), 403
+        write_json(mp, clean)
+        v.note_course(differs)
+    return jsonify({**clean, 'fixes': [f for f in clean['fixes'] if v.sees(f['k'])]})
 
 
 # ---------- races (time windows within a session day, each with its own marks) ----------
 @app.get('/api/sessions/<day>/races')
 @require_user
 def get_races(day):
-    d = session_access(day)
-    got = read_json(os.path.join(d, 'races.json'), [])
+    v = session_access(day)
+    got = read_json(os.path.join(v.d, 'races.json'), [])
     return jsonify(got if isinstance(got, list) else [])
 
 
 @app.put('/api/sessions/<day>/races')
 @require_user
 def put_races(day):
-    d = session_access(day, edit=True)
+    v = session_access(day, edit=True)
     body = request.get_json(silent=True)
     if not isinstance(body, list): return jsonify(error='expected a list'), 400
     clean = []
-    for r in body:
+    for r in body[:100]:
         try:
             st, en = int(r['start']), int(r['end'])
             if en > st:
@@ -576,31 +681,48 @@ def put_races(day):
                 gun = clean_gun(r.get('gun'))
                 if gun: race['gun'] = gun
                 clean.append(race)
-        except (KeyError, TypeError, ValueError): pass
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError): pass
     clean.sort(key=lambda r: r['start'])
-    with lock: write_json(os.path.join(d, 'races.json'), clean)
+    with lock:
+        rp = os.path.join(v.d, 'races.json'); cur = read_json(rp, [])
+        if not isinstance(cur, list): cur = []
+        # every race already saved is still there, untouched: this only adds, which anyone with a track here may do
+        adds_only = all(r in clean for r in cur)
+        if not adds_only and not v.course_is_theirs('races'): return jsonify(error=NOT_YOURS), 403
+        write_json(rp, clean)
+        if not cur or not adds_only: v.note_course(['races'] if clean != cur else [])     # adding to someone's races leaves them theirs
     return jsonify(clean)
 
 
-# ---------- crew: who had which puck, per session ----------
-# Puck numbers never change; pucks get handed out differently each time, so names live with the session.
+# ---------- crew: who sailed which boat, per session ----------
+# Kept under the track's file name, or "puck3" for a puck's files. You name the sailor for your own tracks.
+def _crew(d):
+    got = read_json(os.path.join(d, 'crew.json'), {})
+    return got if isinstance(got, dict) else {}
+
+
 @app.get('/api/sessions/<day>/crew')
 @require_user
 def get_crew(day):
-    d = session_access(day)
-    got = read_json(os.path.join(d, 'crew.json'), {})
-    return jsonify(got if isinstance(got, dict) else {})
+    v = session_access(day)
+    return jsonify({k: n for k, n in _crew(v.d).items() if v.sees(k)})
 
 
 @app.put('/api/sessions/<day>/crew')
 @require_user
 def put_crew(day):
-    d = session_access(day, edit=True)
+    v = session_access(day, edit=True)
     body = request.get_json(silent=True)
     if not isinstance(body, dict): return jsonify(error='expected an object'), 400
-    clean = {str(k)[:80]: str(v).strip()[:40] for k, v in body.items() if str(v).strip()}
-    with lock: write_json(os.path.join(d, 'crew.json'), clean)
-    return jsonify(clean)
+    clean = {str(k)[:80]: str(n).strip()[:40] for k, n in list(body.items())[:500] if str(n).strip()}
+    with lock:
+        if not v.all:
+            # The app sends back every name it was given plus its own. Only the names for the caller's own tracks
+            # are taken from it; everyone else's (seen or not) stay as they are, without complaint.
+            cur = _crew(v.d)
+            clean = {**{k: n for k, n in cur.items() if not v.edits(k)}, **{k: n for k, n in clean.items() if v.edits(k)}}
+        write_json(os.path.join(v.d, 'crew.json'), clean)
+    return jsonify({k: n for k, n in clean.items() if v.sees(k)})
 
 
 # ---------- stats and the league ----------
@@ -725,8 +847,7 @@ def delete_me():
             try: os.remove(os.path.join(d, f))
             except OSError: continue
             n += 1
-            op = os.path.join(d, 'owners.json'); owners = read_json(op, {})
-            if f in owners: owners.pop(f); write_json(op, owners)
+            forget_track(d, f)
             # nobody else's track left in the session: the course, names and stats go with it
             if not session_tracks(d): shutil.rmtree(d, ignore_errors=True)
     accounts.delete_account(user)
@@ -741,35 +862,55 @@ def delete_me():
 def sailors():
     """Every name used in a session you can see, for the name picker."""
     names = set()
-    user = current_user(); friends = friend_emails(user)
     for day, d, _, _ in iter_sessions():
-        if accounts.ENABLED and not is_admin():
-            owners = owners_of(day)
-            if not any(can_see(owners.get(f), user, friends) for f in session_tracks(d)): continue
-        crew = read_json(os.path.join(d, 'crew.json'), {})
-        if isinstance(crew, dict): names.update(str(v) for v in crew.values() if v)
+        v = View(day)
+        if not v.seen: continue
+        names.update(str(n) for k, n in _crew(d).items() if n and v.sees(k))     # only from tracks you can see
     return jsonify(sorted(names, key=str.lower))
 
 
 # ---------- venues ----------
+# Who may do what, with accounts on: anyone adds a venue (it is theirs); anyone gives a name to one that was
+# found automatically ("New venue near ...", which then becomes theirs); after that only whoever made or named
+# it, or the admin, can change it. Only they can move it or change its size.
+RADIUS_MAX, RADIUS_MAX_ADMIN = 5000, 20000          # metres: a lake or a bay, not a county
+AUTO_ID_RE = re.compile(r'^near-(\d{1,5})([ns])-(\d{1,5})([ew])$')
+
+
+def pub_venue(v):
+    """A venue as sent out: without who made it (an email)."""
+    return {k: x for k, x in v.items() if k != 'by'}
+
+
+def looks_auto(vid, lat, lon):
+    """Is this id the one an automatic venue at this position would have? (The app sends its own automatic
+    venues up with auto: true; that is only believed for a venue that really is one.)"""
+    m = AUTO_ID_RE.match(vid)
+    if not m: return False
+    la = int(m.group(1)) / 100 * (1 if m.group(2) == 'n' else -1); lo = int(m.group(3)) / 100 * (1 if m.group(4) == 'e' else -1)
+    return abs(la - lat) <= 0.006 and abs(lo - lon) <= 0.006
+
+
 @app.get('/api/venues')
 @require_user
 def venues():
-    return jsonify(sorted(load_venues(), key=lambda v: v['name'].lower()))
+    return jsonify(sorted((pub_venue(v) for v in load_venues()), key=lambda v: str(v.get('name', '')).lower()))
 
 
-def clean_venue(b, old=None):
+def clean_venue(b, old=None, place=True):
+    """place: may they set where it is and how big, or only its name?"""
     v = dict(old or {})
     if 'name' in b:
         n = str(b['name']).strip()[:60]
         if not n: abort(400, 'a venue needs a name')
         v['name'] = n; v['auto'] = False
-    for k, lo, hi in (('lat', -90, 90), ('lon', -180, 180), ('radius_m', 100, 20000)):
-        if k in b:
+    top = RADIUS_MAX_ADMIN if not accounts.ENABLED or is_admin() else RADIUS_MAX
+    for k, lo, hi in (('lat', -90, 90), ('lon', -180, 180), ('radius_m', 100, RADIUS_MAX_ADMIN)):
+        if k in b and place:
             try: x = float(b[k])
             except (TypeError, ValueError): abort(400, f'bad {k}')
-            if not lo <= x <= hi: abort(400, f'{k} out of range')
-            v[k] = round(x, 5) if k != 'radius_m' else int(x)
+            if not lo <= x <= hi: abort(400, f'{k} out of range')        # (NaN fails this too)
+            v[k] = round(x, 5) if k != 'radius_m' else int(min(x, top))   # too big is trimmed, not refused: the app's sync sends what it has
     return v
 
 
@@ -783,29 +924,38 @@ def add_venue():
         vs = load_venues()
         want = str(b.get('id') or '')
         if want and re.match(r'^[a-z0-9-]{1,40}$', want) and any(v['id'] == want for v in vs):
-            return jsonify(next(v for v in vs if v['id'] == want))      # already here (sync sends it again)
+            return jsonify(pub_venue(next(v for v in vs if v['id'] == want)))      # already here (sync sends it again)
         vid = want if re.match(r'^[a-z0-9-]{1,40}$', want) else slug(str(b['name']))
         base, n = vid, 1
         while any(v['id'] == vid for v in vs) or vid == UNKNOWN_VENUE: n += 1; vid = f'{base}-{n}'
-        v = clean_venue(b, {'id': vid, 'radius_m': 1500}); v['auto'] = bool(b.get('auto', False))
+        v = clean_venue(b, {'id': vid, 'radius_m': 1500})
+        # "automatic" (waiting for a name, which anyone may give it) is the server's to say, not the caller's
+        v['auto'] = bool(b.get('auto', False)) and looks_auto(vid, v['lat'], v['lon'])
+        if v['auto']: v['radius_m'] = 1500
+        if accounts.ENABLED: v['by'] = current_user()['email']
         vs.append(v); save_venues(vs)
-    return jsonify(v), 201
+    return jsonify(pub_venue(v)), 201
 
 
 @app.put('/api/venues/<vid>')
 @require_user
 def put_venue(vid):
-    """Name a venue found automatically (anyone), or change a named one (the admin, once accounts are on)."""
+    """Name a venue found automatically (anyone), or change one you made or named (you, or the admin)."""
     b = request.get_json(silent=True)
     if not isinstance(b, dict): return jsonify(error='expected an object'), 400
     with lock:
         vs = load_venues()
         i = next((k for k, v in enumerate(vs) if v['id'] == vid), None)
         if i is None: abort(404)
-        if accounts.ENABLED and not is_admin() and not vs[i].get('auto'):
-            return jsonify(error='Only the admin can change a named venue'), 403
-        vs[i] = clean_venue(b, vs[i]); save_venues(vs)
-    return jsonify(vs[i])
+        me = current_user()['email'] if accounts.ENABLED else ''
+        own = not accounts.ENABLED or is_admin() or (bool(vs[i].get('by')) and vs[i].get('by') == me)
+        if not own and not vs[i].get('auto'):
+            return jsonify(error='Only whoever added this venue (or the admin) can change it'), 403
+        was_auto = bool(vs[i].get('auto'))
+        vs[i] = clean_venue(b, vs[i], place=own)        # naming someone else's automatic venue: the name only
+        if accounts.ENABLED and was_auto and not vs[i].get('auto') and not is_admin(): vs[i]['by'] = me    # named it: theirs to correct
+        save_venues(vs)
+    return jsonify(pub_venue(vs[i]))
 
 
 @app.post('/api/sessions/<day>/move')
@@ -845,211 +995,20 @@ def move_session(day):
             if f in ('crew.json', 'owners.json') or os.path.exists(b2): os.remove(a)
             else: os.replace(a, b2)
         os.rmdir(src)
-        pm = load_pucks(); touched = False
-        for r in pm.values():
-            lu = r.get('last_upload')
-            if lu and lu.get('session') == day:
-                lu['session'] = new; lu['file'] = renamed.get(lu.get('file'), lu.get('file')); touched = True
-        if touched: save_pucks(pm)
     return jsonify(session=new)
 
 
-# ---------- dock: puck check-ins, status, internet ----------
-# single-cell LiPo, resting voltage -> rough % (good enough for a dock screen)
-LIPO = [(4.20, 100), (4.10, 90), (4.00, 78), (3.90, 62), (3.80, 45), (3.75, 35), (3.70, 22), (3.65, 12), (3.60, 6), (3.50, 2), (3.30, 0)]
-def pct_from_mv(mv):
-    v = mv / 1000
-    if v >= LIPO[0][0]: return 100
-    for (v1, p1), (v2, p2) in zip(LIPO, LIPO[1:]):
-        if v >= v2: return round(p2 + (p1 - p2) * (v - v2) / (v1 - v2))
-    return 0
-
-
-@app.post('/api/pucks/checkin')
-def puck_checkin():
-    """Pucks call this every ~30 s while on the pad (and once on waking near the dock).
-    JSON: {"puck": 3, "battery_mv": 4012, "charging": "charging"|"full"|"not", "on_pad": true,
-           "free_kb": 12000, "total_kb": 14336, "fw": "0.3.1", "pending": 1, "rssi": -52}"""
-    b = request.get_json(silent=True) or {}
-    try: num = int(str(b.get('puck', '')).replace('puck', ''))
-    except ValueError: return jsonify(error='puck number missing'), 400
-    if not 1 <= num <= 99: return jsonify(error='puck number out of range'), 400
-    now = int(time.time() * 1000)
-    # a puck set up from the app sends its key: that says whose puck it is (stage 4)
-    key = request.headers.get('X-Puck-Key', '')
-    key_row = accounts.touch_puck_key(key, b.get('fw')) if accounts.ENABLED else None
-    if key_row and key_row['puck'] != num:
-        app.logger.warning('puck%s checked in with a key issued for puck%s: key ignored', num, key_row['puck'])
-        key_row, key = None, ''                     # neither claims nor clears the owner
-    owner = accounts.current_user() if key_row else None
-    with lock:
-        m = load_pucks(); r = m.setdefault(f'puck{num}', {})
-        for k in ('battery_mv', 'free_kb', 'total_kb', 'pending', 'rssi'):
-            if isinstance(b.get(k), (int, float)): r[k] = b[k]
-        if b.get('charging') in ('charging', 'full', 'not'): r['charging'] = b['charging']
-        if isinstance(b.get('fw'), str): r['fw'] = b['fw'][:16]
-        for k in ('orientation', 'mag', 'gps_fix', 'twist'):
-            if isinstance(b.get(k), (int, float, str)): r[k] = b[k]
-        if isinstance(b.get('ip'), str): r['ip'] = b['ip'][:40]       # where the puck is on the dock's WiFi, so the app can open its page
-        r['on_pad'] = bool(b.get('on_pad', True))
-        r['last_seen'] = now
-        if r['on_pad']: r['last_on_pad'] = now
-        hold = bool(r.pop('hold', False))                                  # the app asked for this puck to stay on WiFi: tell it once
-        if owner: r['owner'] = {'name': owner['name'], 'email': owner['email']}
-        elif key: r.pop('owner', None)       # its key was revoked: nobody's puck until it's set up again
-        save_pucks(m)
-    # the puck uses this reply to set its clock before GPS lock and to know the dock heard it
-    return jsonify(ok=True, time_ms=now, **({'hold': True} if hold else {}))
-
-
-@app.post('/api/pucks/<int:num>/hold')
-@require_user
-def puck_hold(num):
-    """Ask a docked puck to keep its WiFi up for a few minutes (so a page can be opened on it). Told to it in
-    its next check-in reply."""
-    if not 1 <= num <= 99: return jsonify(error='puck number out of range'), 400
-    with lock:
-        m = load_pucks(); m.setdefault(f'puck{num}', {})['hold'] = True; save_pucks(m)
-    return jsonify(ok=True)
-
-
-def last_sailor(session, fname):
-    crew = read_json(os.path.join(SESSIONS, session, 'crew.json'), None)
-    if not isinstance(crew, dict): return None
-    return crew.get(puck_of(fname) or '') or crew.get(fname)
-
-
+# ---------- pucks ----------
+# Pucks talk to their owner's phone over Bluetooth and never to this server, so there is no puck status here
+# any more (no check-ins, no dock page, no WiFi settings). The list stays, empty, because the viewer and older
+# builds of the app still ask for it. Puck keys (/api/pucks/keys, in accounts.py) are unchanged.
 @app.get('/api/pucks')
 @require_user
 def pucks():
-    now = time.time() * 1000
-    m = load_pucks()
-    # with accounts on, a sailor only learns about uploads they could open anyway
-    restrict = accounts.ENABLED and not is_admin()
-    user = current_user(); friends = friend_emails(user)
-    if restrict:
-        for r in m.values():
-            lu = r.get('last_upload')
-            if lu and not can_see(owners_of(lu.get('session', '')).get(lu.get('file')), user, friends): r['last_upload'] = None
-    # fall back to the files on disk for last upload (works for sessions copied in by hand, and the demo data)
-    for day, dd, _, _ in iter_sessions():
-        owners = owners_of(day) if restrict else {}
-        for fn in os.listdir(dd):
-            pk = puck_of(fn)
-            if not pk or not is_track(fn): continue
-            if restrict and not can_see(owners.get(fn), user, friends): continue
-            r = m.setdefault(pk, {})
-            fp = os.path.join(dd, fn); mt = int(os.path.getmtime(fp) * 1000)
-            lu = r.get('last_upload')
-            if not lu or (lu.get('session', '') < day) or (lu.get('session') == day and lu.get('time', 0) < mt and not os.path.exists(os.path.join(SESSIONS, lu['session'], lu.get('file', '')))):
-                r['last_upload'] = {'time': mt, 'session': day, 'file': fn, 'bytes': os.path.getsize(fp)}
-    for n in range(1, FLEET + 1): m.setdefault(f'puck{n}', {})
-    keyed = accounts.puck_owners() if accounts.ENABLED else {}      # pucks with a live key: whose they are
-    out = []
-    for key, r in sorted(m.items(), key=lambda kv: int(kv[0][4:])):
-        num = int(key[4:])
-        if num in keyed: r['owner'] = {'name': keyed[num]['name'], 'email': keyed[num]['email']}
-        seen = r.get('last_seen')
-        docked = bool(r.get('on_pad')) and seen is not None and now - seen < ONLINE_SECS * 1000
-        lu = r.get('last_upload')
-        out.append({
-            'puck': num, 'docked': docked, 'last_seen': seen, 'last_on_pad': r.get('last_on_pad'),
-            'battery_pct': pct_from_mv(r['battery_mv']) if 'battery_mv' in r else None, 'battery_mv': r.get('battery_mv'),
-            'charging': r.get('charging') if docked else None,
-            'free_kb': r.get('free_kb'), 'total_kb': r.get('total_kb'), 'fw': r.get('fw'), 'pending': r.get('pending'), 'rssi': r.get('rssi'),
-            'orientation': r.get('orientation'), 'mag': r.get('mag'), 'gps_fix': r.get('gps_fix'), 'twist': r.get('twist'),
-            'owner': (r.get('owner') or {}).get('name') or None,      # the owner's name only: emails stay on the server
-            'ip': r.get('ip') if docked else None,
-            'last_upload': dict(lu, sailor=last_sailor(lu['session'], lu.get('file'))) if lu else None,
-        })
-    return jsonify(pucks=out, now=int(now))
+    return jsonify(pucks=[], now=int(time.time() * 1000))
 
 
-def online():
-    try:
-        socket.create_connection(('1.1.1.1', 53), timeout=1.5).close(); return True
-    except OSError:
-        return False
-
-
-def nmcli(*args, timeout=20):
-    if not HAVE_NMCLI: return None
-    try:
-        return subprocess.run(['nmcli', *args], capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-
-
-DEMO_NETS = [('SSC Members', 82, True), ('SSC Guest', 64, False), ('BT-Hub-4F2A', 41, True), ('Pier Free WiFi', 23, False)]
-demo_state = {'connected': None}
-
-
-@app.get('/api/dock/status')
-@require_user
-def dock_status():
-    du = shutil.disk_usage(SESSIONS)
-    nets = []
-    r = nmcli('-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device')
-    if r and r.returncode == 0:
-        for line in r.stdout.splitlines():
-            dev, typ, state, con = (line.split(':') + ['', '', '', ''])[:4]
-            if typ in ('wifi', 'ethernet'): nets.append({'device': dev, 'type': typ, 'state': state, 'connection': con})
-    if DEMO_WIFI and demo_state['connected']:
-        nets.append({'device': UPLINK_IF, 'type': 'wifi', 'state': 'connected', 'connection': demo_state['connected']})
-    return jsonify(
-        online=online(), networks=nets, can_manage_wifi=HAVE_NMCLI or DEMO_WIFI, demo=DEMO_WIFI, dock_wifi=WIFI_SSID,
-        hostname=socket.gethostname(), time_ms=int(time.time() * 1000), uptime_s=int(time.time() - BOOT),
-        disk_free=du.free, disk_total=du.total,
-        sessions=sum(1 for _ in iter_sessions()),
-        accounts=accounts.ENABLED,
-    )
-
-
-@app.get('/api/wifi/scan')
-@require_user
-@require_admin_if_accounts
-def wifi_scan():
-    if DEMO_WIFI:
-        time.sleep(1)   # feels like a scan
-        return jsonify(available=True, demo=True, networks=[{'ssid': n, 'signal': sg, 'secure': sec, 'in_use': n == demo_state['connected']} for n, sg, sec in DEMO_NETS])
-    if not HAVE_NMCLI: return jsonify(available=False, networks=[])
-    nmcli('device', 'wifi', 'rescan', 'ifname', UPLINK_IF, timeout=15)
-    r = nmcli('-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'device', 'wifi', 'list', 'ifname', UPLINK_IF)
-    seen, nets = set(), []
-    for line in (r.stdout.splitlines() if r and r.returncode == 0 else []):
-        parts = re.split(r'(?<!\\):', line)
-        if len(parts) < 4 or not parts[1] or parts[1] in seen or parts[1] == WIFI_SSID: continue
-        seen.add(parts[1])
-        nets.append({'ssid': parts[1].replace('\\:', ':'), 'signal': int(parts[2] or 0), 'secure': parts[3] not in ('', '--'), 'in_use': parts[0] == '*'})
-    nets.sort(key=lambda n: -n['signal'])
-    return jsonify(available=True, networks=nets)
-
-
-@app.post('/api/wifi/connect')
-@require_user
-@require_admin_if_accounts
-def wifi_connect():
-    b = request.get_json(silent=True) or {}
-    ssid, pw = str(b.get('ssid', ''))[:64], str(b.get('password', ''))[:128]
-    if not ssid: return jsonify(error='Pick a network first.'), 400
-    if DEMO_WIFI:
-        secure = next((sec for n, _, sec in DEMO_NETS if n == ssid), True)
-        time.sleep(1.5)
-        if secure and not pw: return jsonify(error='That network needs a password.'), 400
-        if secure and pw.lower() == 'wrong': return jsonify(error='The password was wrong.'), 400
-        demo_state['connected'] = ssid
-        return jsonify(ok=True, online=online(), demo=True)
-    if not HAVE_NMCLI: return jsonify(error='This server can\'t change WiFi (no NetworkManager).'), 400
-    args = ['device', 'wifi', 'connect', ssid, 'ifname', UPLINK_IF] + (['password', pw] if pw else [])
-    r = nmcli(*args, timeout=45)
-    if not r or r.returncode != 0:
-        msg = (r.stderr or r.stdout).strip() if r else 'no reply from network manager'
-        if 'Secrets were required' in msg or 'password' in msg.lower(): msg = 'The password was wrong.'
-        return jsonify(error=f'Could not connect: {msg}'), 400
-    return jsonify(ok=True, online=online())
-
-
-# ---------- hello: pucks (and the app) check they've found a WakeBack server, and set their clock ----------
+# ---------- hello: the app checks it has found a WakeBack server ----------
 @app.get('/api/hello')
 def hello():
     return jsonify(dock='wakeback', time_ms=int(datetime.now(timezone.utc).timestamp() * 1000))
