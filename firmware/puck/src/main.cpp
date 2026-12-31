@@ -76,6 +76,11 @@ static const float    REST_TILT_DEG = 3.0f;                  // tilted this far 
 static const float    REST_BUMP_MS2 = 2.0f;                  // ...or a knock this much off 1 g (a trolley over a kerb)
 static const uint32_t REST_FIX_WAIT_MS = 10UL * 60 * 1000;   // no resting before the GPS has had its first fix, or this long to try for one
 static const uint32_t FLASH_RESERVE = 96 * 1024;             // stop writing when this little is left
+static const int      ORIENT_LEARN_S = 30;                   // still this long = which way up it's mounted is learnt (the first time)
+static const int      ORIENT_RELEARN_S = 600;                // ...and this long the other way up before a learnt one is changed (a capsize isn't a new mounting)
+static const uint32_t SENSOR_RETRY_MS = 15000;               // a GPS or IMU that didn't answer at start-up is asked again this often
+static const uint32_t WDT_S = 30;                            // the loop stuck this long (a hung I2C or GPS call) = restart, rather than sit there draining the battery
+static const uint32_t OTA_PROBATION_MS = 120000;             // new firmware must have run this long before going to sleep can confirm it
 // points a second while moving (1 while still) is a setting (S.recHz, 1/2/5/10, from the app): 5 is plenty for a dinghy and
 // in the compact format about 18 h of sailing fits in 4.5 MB; 10 halves that, 2 doubles it
 
@@ -111,9 +116,12 @@ struct {
 struct Settings {
   int puck = 1;
   String key = "";                   // issued by the server to the owner's account; "" until the puck has been set up
-  float zeroHeel = 0, zeroPitch = 0, twist = 0;
+  float levelUp[3] = {0, 0, 1};      // "up" seen from the puck with the boat sat level (the Level button). Kept in the puck's
+                                     // own frame so it stays right whatever the twist is later learnt to be
+  float twist = 0;
   bool twistLearned = false, flipHeel = false;
   int orientation = 0;               // 0 unknown, 1 deck (IMU up), 2 under the thwart (IMU down)
+  bool orientSet = false;            // the owner said which way up from the app: gravity doesn't overrule that
   bool autoRec = true, autoOff = true;
   int recHz = 5;                     // points a second while the boat is moving: 1, 2, 5 or 10
   int stopMin = 10;                  // minutes without moving 20 m = the sail is over
@@ -123,7 +131,16 @@ struct Settings {
 
 #include "ble.h"                     // needs S and FW
 
-static const int NVS_SCHEMA = 1;     // bump when the meaning of a stored key changes
+static const int NVS_SCHEMA = 2;     // bump when the meaning of a stored key changes (2: level kept as a vector, lux/luy/luz, not zh/zp)
+
+// which way up it is mounted; until that's known, whichever way up it is right now
+static bool mountedInverted() { return S.orientation == 2 || (S.orientation == 0 && imu.upZ < 0); }
+// the bow and starboard directions in the puck's own frame (its X is S.twist degrees clockwise of the bow, seen from above)
+static void mountAxes(bool inv, float &bowX, float &bowY, float &stbX, float &stbY) {
+  const float t = S.twist * DEG_TO_RAD;
+  bowX = cosf(t); bowY = inv ? -sinf(t) : sinf(t);
+  stbX = sinf(t); stbY = inv ? cosf(t) : -cosf(t);
+}
 
 static void loadSettings() {
   prefs.begin("puck", false);
@@ -141,11 +158,31 @@ static void loadSettings() {
   S.configured = prefs.getBool("cfg", false);
   S.puck = prefs.getInt("puck", 1);
   S.key = prefs.getString("key", "");
-  S.zeroHeel = prefs.getFloat("zh", 0); S.zeroPitch = prefs.getFloat("zp", 0);
   S.twist = prefs.getFloat("twist", 0);
   S.twistLearned = prefs.getBool("twl", false);
   S.flipHeel = prefs.getBool("flip", false);
   S.orientation = prefs.getInt("orient", 0);
+  S.orientSet = prefs.getBool("oset", false);
+  S.levelUp[0] = prefs.getFloat("lux", 0); S.levelUp[1] = prefs.getFloat("luy", 0); S.levelUp[2] = prefs.getFloat("luz", 1);
+  bool migrated = false;
+  if (prefs.getInt("wbv", NVS_SCHEMA) < 2) {
+    // Firmware before this kept the level as two boat-frame angles (heel = ±atan2(-upStb, upZ) - zh,
+    // pitch = atan2(-upBow, upZ) - zp), which went wrong when the twist was learnt afterwards. Turn them into the
+    // "up" they stood for, with the twist and mounting as stored, so a puck that was levelled still reads the same.
+    // (zh and zp are left where they are: if this firmware is rolled back, the old one still finds its level.)
+    const float zh = constrain(prefs.getFloat("zh", 0), -80.0f, 80.0f) * DEG_TO_RAD * (S.flipHeel ? -1 : 1);
+    const float zp = constrain(prefs.getFloat("zp", 0), -80.0f, 80.0f) * DEG_TO_RAD;
+    const bool inv = S.orientation == 2;
+    float bowX, bowY, stbX, stbY; mountAxes(inv, bowX, bowY, stbX, stbY);
+    const float uBow = -tanf(zp), uStb = -tanf(zh);          // per unit of "up" along the mast
+    S.levelUp[0] = uBow * bowX + uStb * stbX; S.levelUp[1] = uBow * bowY + uStb * stbY; S.levelUp[2] = inv ? -1 : 1;
+    migrated = true;
+  }
+  const float n = sqrtf(S.levelUp[0] * S.levelUp[0] + S.levelUp[1] * S.levelUp[1] + S.levelUp[2] * S.levelUp[2]);
+  if (n > 0.1f && n < 10) for (float &v : S.levelUp) v /= n;
+  else { S.levelUp[0] = S.levelUp[1] = 0; S.levelUp[2] = 1; }         // nonsense (or nan) in the store: no level set
+  if (migrated) { prefs.putFloat("lux", S.levelUp[0]); prefs.putFloat("luy", S.levelUp[1]); prefs.putFloat("luz", S.levelUp[2]); }
+  if (prefs.getInt("wbv", 0) != NVS_SCHEMA) prefs.putInt("wbv", NVS_SCHEMA);     // after the level has been carried over
   S.autoRec = prefs.getBool("arec", true); S.autoOff = prefs.getBool("auto", true);
   S.recHz = prefs.getInt("rhz", 5);
   S.stopMin = prefs.getInt("stopm", 10); S.sleepMin = prefs.getInt("slpm", 30);
@@ -154,11 +191,11 @@ static void loadSettings() {
 static void saveSettings() {
   prefs.putInt("puck", S.puck);
   prefs.putString("key", S.key);
-  prefs.putFloat("zh", S.zeroHeel); prefs.putFloat("zp", S.zeroPitch);
+  prefs.putFloat("lux", S.levelUp[0]); prefs.putFloat("luy", S.levelUp[1]); prefs.putFloat("luz", S.levelUp[2]);
   prefs.putFloat("twist", S.twist);
   prefs.putBool("twl", S.twistLearned);
   prefs.putBool("flip", S.flipHeel);
-  prefs.putInt("orient", S.orientation);
+  prefs.putInt("orient", S.orientation); prefs.putBool("oset", S.orientSet);
   prefs.putBool("arec", S.autoRec); prefs.putBool("auto", S.autoOff);
   prefs.putInt("rhz", S.recHz);
   prefs.putInt("stopm", S.stopMin); prefs.putInt("slpm", S.sleepMin);
@@ -359,21 +396,35 @@ static bool startImu() {
   return false;
 }
 
-// heel and pitch in the boat's frame from "up" seen in the puck's frame, the mounting twist and which way up it is
+// Heel and pitch in the boat's frame of an "up" seen in the puck's frame, from the mounting twist and which way up
+// it is. "Up" has a part along the bow when the bow is raised, and a part away from starboard when that side is down:
+static void anglesOf(const float u[3], float &heel, float &pitch) {
+  const bool inv = mountedInverted();
+  float bowX, bowY, stbX, stbY; mountAxes(inv, bowX, bowY, stbX, stbY);
+  const float upZ = inv ? -u[2] : u[2];
+  const float upBow = u[0] * bowX + u[1] * bowY;
+  const float upStb = u[0] * stbX + u[1] * stbY;
+  heel = atan2f(-upStb, upZ) * RAD_TO_DEG;              // + = heeled to starboard
+  pitch = atan2f(upBow, upZ) * RAD_TO_DEG;              // + = bow up (it was the other way round until Dec 2026)
+}
+// "Up" as it would be seen had the puck been mounted dead level: turned by the smallest rotation that takes the
+// levelled "up" (S.levelUp) onto the puck's own Z. Done in the puck's frame, before the twist comes into it, so
+// learning the twist later doesn't upset the level.
+static void levelled(const float v[3], float out[3]) {
+  const float s = S.levelUp[2] < 0 ? -1.0f : 1.0f;                    // Z points down under the thwart
+  const float wx = S.levelUp[1] * s, wy = -S.levelUp[0] * s;          // levelUp x (0, 0, s); its Z part is 0
+  const float k = 1.0f / (1.0f + S.levelUp[2] * s);                   // 1 / (1 + cos of the angle): never less than 1 underneath
+  const float qx = wy * v[2], qy = -wx * v[2], qz = wx * v[1] - wy * v[0];      // w x v
+  out[0] = v[0] + qx + k * (wy * qz);                                 // v + w x v + (w x (w x v)) / (1 + cos)
+  out[1] = v[1] + qy - k * (wx * qz);
+  out[2] = v[2] + qz + k * (wx * qy - wy * qx);
+}
 static void boatAngles() {
-  const float t = S.twist * DEG_TO_RAD;
-  const bool inv = S.orientation == 2;
-  // the bow and starboard directions in the puck's own frame
-  const float bowX = cosf(t), bowY = inv ? -sinf(t) : sinf(t);
-  const float stbX = sinf(t), stbY = inv ? cosf(t) : -cosf(t);
-  const float upZ = inv ? -imu.upZ : imu.upZ;
-  const float upBow = imu.upX * bowX + imu.upY * bowY;
-  const float upStb = imu.upX * stbX + imu.upY * stbY;
-  float heel = atan2f(-upStb, upZ) * RAD_TO_DEG;        // + = heeled to starboard
-  float pitch = atan2f(-upBow, upZ) * RAD_TO_DEG;       // + = bow up
-  if (S.flipHeel) heel = -heel;
-  imu.heel = wrap180(heel - S.zeroHeel);
-  imu.pitch = wrap180(pitch - S.zeroPitch);
+  const float up[3] = {imu.upX, imu.upY, imu.upZ};
+  float u[3]; levelled(up, u);
+  float heel, pitch; anglesOf(u, heel, pitch);
+  imu.heel = S.flipHeel ? -heel : heel;
+  imu.pitch = pitch;
 }
 
 static float angleFrom(const float ref[3]) {     // degrees between "up" now and a remembered "up"
@@ -425,21 +476,34 @@ static void enterRest(const char *why) {
 }
 
 // the app and the serial monitor both calibrate, through these
-static void calLevel() {          // the current heel and pitch (before zeroing) become the new zero
-  S.zeroHeel = wrap180(S.zeroHeel + imu.heel); S.zeroPitch = wrap180(S.zeroPitch + imu.pitch); saveSettings();
+static void calLevel() {          // "up" as the puck sees it now is what level looks like: heel and pitch read 0 here
+  const float n = sqrtf(imu.upX * imu.upX + imu.upY * imu.upY + imu.upZ * imu.upZ);
+  if (n > 0.5f) { S.levelUp[0] = imu.upX / n; S.levelUp[1] = imu.upY / n; S.levelUp[2] = imu.upZ / n; }
+  saveSettings();
 }
-static void calFlipHeel() {       // starboard reads as port: flip the sign (and the zero with it)
-  S.flipHeel = !S.flipHeel; S.zeroHeel = -S.zeroHeel; saveSettings();
+static void calFlipHeel() {       // starboard reads as port: flip the sign (level still reads 0)
+  S.flipHeel = !S.flipHeel; saveSettings();
 }
-static void setTwist(float deg) { S.twist = wrap180(deg); S.twistLearned = true; saveSettings(); if (imuOk) enableImuReports(); }
-static void calReset() { S.zeroHeel = S.zeroPitch = S.twist = 0; S.twistLearned = false; S.flipHeel = false; S.orientation = 0; saveSettings(); if (imuOk) enableImuReports(); }
+// A heel flip made while the twist wasn't known was a patch for exactly that (a puck turned stern-first reads port as
+// starboard until the twist is learnt). Once the twist is known the sign comes right by itself, so the patch goes.
+static void twistNowKnown() { if (!S.twistLearned) { S.twistLearned = true; S.flipHeel = false; } }
+static void setTwist(float deg) { S.twist = wrap180(deg); twistNowKnown(); saveSettings(); if (imuOk) enableImuReports(); }
+static void calReset() {
+  S.levelUp[0] = S.levelUp[1] = 0; S.levelUp[2] = 1; S.twist = 0; S.twistLearned = false; S.flipHeel = false;
+  S.orientation = 0; S.orientSet = false; saveSettings(); if (imuOk) enableImuReports();
+}
 
 // which way up (at rest) and the mounting twist (while sailing straight): learnt in the background, once a second
 static void learnMounting() {
+  if (!imuOk) return;
+  // Which way up: half a minute still settles it the first time. After that gravity only overrules what was learnt
+  // after ten minutes the other way up, never during a track (a capsized boat is not a puck moved to the thwart),
+  // never on the pad (it charges whichever way up it's put down), and never if the owner said which from the app.
   const bool still = gps.fix >= 2 ? gps.sogKn < STILL_KN : true;
-  if (still) {
+  const bool mayLearn = still && (!S.orientation || (!S.orientSet && !recording && !onPad));
+  if (mayLearn) {
     imu.restUpZ += imu.upZ; imu.restN++;
-    if (imu.restN >= 30) {                                    // half a minute still
+    if (imu.restN >= (S.orientation ? ORIENT_RELEARN_S : ORIENT_LEARN_S)) {
       const float avg = imu.restUpZ / imu.restN;
       const int o = avg > 0.5f ? 1 : avg < -0.5f ? 2 : 0;
       if (o && o != S.orientation) { S.orientation = o; saveSettings(); }
@@ -458,7 +522,7 @@ static void learnMounting() {
       S.twist = wrap180(S.twist + err * (S.twistLearned ? 0.02f : 0.2f));
       static int settled = 0;
       if (fabsf(err) < 5) settled++; else settled = 0;
-      if (settled > 60 && !S.twistLearned) { S.twistLearned = true; saveSettings(); enableImuReports(); }
+      if (settled > 60 && !S.twistLearned) { twistNowKnown(); saveSettings(); enableImuReports(); }
       if (millis() - lastSave > 120000) { lastSave = millis(); saveSettings(); }
     }
   }
@@ -654,9 +718,12 @@ static String statusJson() {
   snprintf(b, sizeof b, "\"gps\":{\"ok\":%s,\"fix\":%d,\"sats\":%d,\"lat\":%.7f,\"lon\":%.7f,\"sog\":%.2f,\"cog\":%.1f,\"hacc\":%.1f,\"hz\":%.0f},",
            B(gpsOk), gps.fix, gps.sats, gps.lat / 1e7, gps.lon / 1e7, gps.sogKn, gps.cogDeg, gps.hAccM, gps.rateHz);
   j += b;
+  // the level as the app has always been told it: what heel and pitch would read, with the boat level, had it not been set
+  float zeroHeel, zeroPitch; anglesOf(S.levelUp, zeroHeel, zeroPitch);
+  if (S.flipHeel) zeroHeel = -zeroHeel;
   snprintf(b, sizeof b, "\"imu\":{\"ok\":%s,\"heel\":%.1f,\"pitch\":%.1f,\"heading\":%.0f,\"twist\":%.1f,\"twist_learned\":%s,\"orientation\":\"%s\",\"mag\":%d,\"zero_heel\":%.1f,\"zero_pitch\":%.1f,\"flip\":%s},",
            B(imuOk), imu.heel, imu.pitch, isnan(imu.headingX) ? -1.0f : fmodf(imu.headingX - S.twist + 720, 360), S.twist, B(S.twistLearned),
-           orientName(), imu.magStatus, S.zeroHeel, S.zeroPitch, B(S.flipHeel));
+           orientName(), imu.magStatus, zeroHeel, zeroPitch, B(S.flipHeel));
   j += b;
   snprintf(b, sizeof b, "\"batt\":{\"mv\":%d,\"pct\":%d,\"on_pad\":%s,\"charging\":\"%s\",\"since_full_s\":%ld},\"rec\":{\"on\":%s,\"secs\":%lu,\"lines\":%lu,\"file\":\"%s\"},",
            (int)battMv, batteryPct(battMv), B(onPad), chargeName(), sinceFullKnown ? (long)awakeSinceFull : -1L,
@@ -723,10 +790,10 @@ static String applySettings(const String &form, bool &keyChanged) {
   if (S.puck != oldPuck || keyChanged) bleAdvRefresh(S.puck, S.key, pendingCount());
   return "Saved.";
 }
-// told which way up it is: the learner still corrects it later if gravity says otherwise for half a minute
+// told which way up it is: that stands (the learner leaves it alone) until the calibration is cleared
 static bool setOrientation(int o) {
   if (o != 1 && o != 2) return false;
-  S.orientation = o; saveSettings(); return true;
+  S.orientation = o; S.orientSet = true; saveSettings(); return true;
 }
 static bool deleteTrack(const String &name) {
   if (!safeName(name) || !LittleFS.exists(trackPath(name))) return false;
