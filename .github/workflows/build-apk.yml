@@ -35,7 +35,7 @@ jobs:
         run: node ../tools/test_race_suggest.mjs
 
       - name: Latest viewer into the app
-        run: cp ../viewer/index.html ../viewer/dock.html assets/web/
+        run: cp ../viewer/index.html assets/web/
 
       - name: Android project + permissions
         run: |
