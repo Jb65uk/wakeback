@@ -242,7 +242,7 @@ class _PuckScreenState extends State<PuckScreen> {
       _step = 'Asking what it has…';
     });
     try {
-      final r = await PuckPull.all(_ble!, app.store, onStep: (s) {
+      final r = await PuckPull.all(_ble!, app.realStore, onStep: (s) {
         if (mounted) setState(() => _step = s);
       }, progress: (p) {
         if (mounted) setState(() => _progress = p);

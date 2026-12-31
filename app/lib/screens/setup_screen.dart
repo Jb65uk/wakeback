@@ -47,7 +47,7 @@ class _SetupScreenState extends State<SetupScreen> {
       try {
         final bytes = f.bytes;
         if (bytes == null) throw const DockError(400, 'couldn\'t read it');
-        final res = await app.store.upload(f.name, bytes);
+        final res = await app.realStore.upload(f.name, bytes); // a real file is a real sail, even while the demo is showing
         ok.add('${res['session']}');
       } catch (e) {
         bad.add('${f.name}: ${friendly(e)}');
