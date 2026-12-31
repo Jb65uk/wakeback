@@ -9,6 +9,8 @@
 //                           the CRC-32 of what was sent and of the whole file, so the app can check it got the lot
 //                           (and ask again from an offset if not).
 //   ota      (write, no response)   raw firmware bytes after "ota begin", in order; "ota end" finishes and restarts.
+//                           Bytes are only taken between an "ota begin" that was allowed (see "Who may talk") and its
+//                           "ota end"; if the link drops part-way the half-sent image is thrown away.
 //
 // Advertised as "WakeBack puck N" (name in the scan response: the 128-bit service UUID fills the 31-byte advert) with
 // 3 bytes of manufacturer data: the first two bytes of SHA-256 of the puck's key (00 00 while it has no key), then how
@@ -20,6 +22,7 @@
 // it does, every other command is refused and the link is dropped. The key itself never goes over the air.
 // Pairing window: with no key at all, or for ten minutes after the button is held 6 s, "set" is accepted without auth
 // so an app can give the puck its key (and number). Setting a different key to the one it had erases the tracks.
+// A puck with no key at all has nothing to prove against: it takes every command, a firmware update included.
 //
 // Commands run on loop(), not on the NimBLE host task: a write just parks the line, blePoll() runs it. The host task
 // has a 4 KB stack by default (8 KB here, platformio.ini) and statusJson() alone overflows it, and the GPS, IMU and
@@ -56,8 +59,10 @@ static void goToSleep(const char *why);
 static bool otaBegin(size_t bytes);
 static bool otaWrite(const uint8_t *data, size_t len);
 static bool otaEnd();
+static void otaAbort();                             // throw away a half-sent image
+static void restartPuck(const char *why);           // close the track, save, restart
 static void bleNote(const char *what);              // a line on the serial monitor
-static void bleAuthed();                            // the app proved it holds the key (confirms a new firmware, etc.)
+static void bleAuthed();                            // a phone got through: it proved it holds the key, or the puck has none (confirms a new firmware)
 // S (settings) and FW are defined in main.cpp before this header is included
 
 static NimBLEServer *bleServer = nullptr;
@@ -66,6 +71,13 @@ static bool bleConnected = false, bleIsAuthed = false;
 static uint16_t bleConn = 0;
 static uint8_t bleNonce[16];
 static size_t otaExpected = 0, otaGot = 0;
+// Firmware bytes arrive on the NimBLE task; everything else about an update (begin, end, abort) runs on loop().
+// otaOpen: bytes are wanted. otaWriting: the NimBLE task is in the middle of writing some. otaAbortPending: the
+// link dropped mid-update, loop() must throw the half-sent image away.
+static volatile bool otaOpen = false, otaWriting = false, otaAbortPending = false;
+static void otaClose() { otaOpen = false; while (otaWriting) delay(1); }     // no more bytes, and the last write has finished
+static volatile bool bleEverConnected = false;     // something has connected since the puck woke (new-firmware probation)
+static bool bleAdvOk = false;                       // the advert started
 
 static String jsonMsg(bool ok, const String &msg) {
   String m = msg; m.replace("\\", "\\\\"); m.replace("\"", "\\\"");
@@ -157,11 +169,12 @@ static void bleCommand(const String &line) {
   if (op == "set" && pairingOpen()) {
     bool keyChanged = false;
     const String msg = applySettings(arg, keyChanged);
-    if (keyChanged) bleIsAuthed = true;             // it just gave us the key it holds
+    if (keyChanged) { bleIsAuthed = true; bleAuthed(); }   // it just gave us the key it holds
     bleReply(jsonMsg(true, msg));
     return;
   }
   if (S.key.length() && !bleIsAuthed) { bleDrop("Not your puck."); return; }
+  if (!S.key.length()) bleAuthed();                 // no key, nothing to prove: a command arriving is the phone getting through
 
   if (op == "status") bleReply(statusJson());
   else if (op == "set") { bool kc; bleReply(jsonMsg(true, applySettings(arg, kc))); }
@@ -195,15 +208,19 @@ static void bleCommand(const String &line) {
   else if (op == "done") bleReply(deleteTrack(arg) ? jsonMsg(true, "Deleted.") : jsonMsg(false, "No such track."));
   else if (op == "erase") { eraseTracks("app"); bleReply(jsonMsg(true, "All tracks erased.")); }
   else if (op == "sleep") { bleReply(jsonMsg(true, "Sleeping.")); delay(300); goToSleep("app"); }
-  else if (op == "reboot") { bleReply(jsonMsg(true, "Restarting.")); delay(300); ESP.restart(); }
+  else if (op == "reboot") { bleReply(jsonMsg(true, "Restarting.")); delay(300); restartPuck("restart from the app"); }
   else if (op == "ota") {
     if (arg.startsWith("begin ")) {
+      otaClose();
       otaExpected = arg.substring(6).toInt(); otaGot = 0;
-      bleReply(otaBegin(otaExpected) ? jsonMsg(true, "Ready for " + String(otaExpected) + " bytes.") : jsonMsg(false, "Couldn't start the update."));
+      if (otaBegin(otaExpected)) { otaOpen = true; bleReply(jsonMsg(true, "Ready for " + String(otaExpected) + " bytes.")); }
+      else { otaExpected = 0; bleReply(jsonMsg(false, "Couldn't start the update.")); }
     } else if (arg == "end") {
-      const bool ok = otaGot == otaExpected && otaEnd();
+      otaClose();
+      const bool ok = otaExpected && otaGot == otaExpected && otaEnd();
       bleReply(ok ? jsonMsg(true, "Firmware written. Restarting.") : jsonMsg(false, "Update failed: got " + String(otaGot) + " of " + String(otaExpected) + " bytes."));
-      if (ok) { delay(500); ESP.restart(); }
+      if (ok) { delay(500); restartPuck("new firmware"); }
+      otaAbort(); otaExpected = 0;                  // it failed: nothing left half-open, so the next try starts clean
     } else if (arg == "status") bleReply(String("{\"ok\":true,\"got\":") + otaGot + ",\"expected\":" + otaExpected + "}");
     else bleReply(jsonMsg(false, "ota begin <bytes> | ota end | ota status"));
   }
@@ -220,6 +237,10 @@ class BleCmdCb : public NimBLECharacteristicCallbacks {
   }
 };
 static bool blePoll() {                           // called from loop(); true when it ran a command (which may have taken a while)
+  if (otaAbortPending) {                          // the link dropped in the middle of a firmware update
+    otaAbortPending = false; otaClose(); otaAbort(); otaGot = 0;
+    bleNote("firmware update abandoned");
+  }
   if (!bleHasPending) return false;
   const String line = blePending; bleHasPending = false;
   bleCommand(line);
@@ -227,20 +248,27 @@ static bool blePoll() {                           // called from loop(); true wh
 }
 class BleOtaCb : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &) override {
-    if (!bleIsAuthed) return;
-    const std::string &v = c->getValue();
-    if (otaExpected && otaWrite((const uint8_t *)v.data(), v.size())) otaGot += v.size();
+    // otaOpen is only ever set by an "ota begin" on this connection that got past the gate in bleCommand (authed,
+    // or the puck has no key), and is cleared when the link drops: a keyed puck is as closed as it was
+    otaWriting = true;
+    if (otaOpen) {
+      const std::string &v = c->getValue();
+      if (otaWrite((const uint8_t *)v.data(), v.size())) otaGot += v.size();
+    }
+    otaWriting = false;
   }
 };
 class BleServerCb : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, NimBLEConnInfo &info) override {
-    bleConnected = true; bleIsAuthed = false; bleConn = info.getConnHandle();
+    bleConnected = true; bleIsAuthed = false; otaOpen = false; bleEverConnected = true; bleConn = info.getConnHandle();
     esp_fill_random(bleNonce, sizeof bleNonce);
     s->updateConnParams(bleConn, 6, 12, 0, 400);  // 7.5-15 ms between packets: tracks and firmware move quickly
     bleNote("connected");
   }
   void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int) override {
-    bleConnected = false; bleIsAuthed = false; otaExpected = 0; bleNote("disconnected");
+    bleConnected = false; bleIsAuthed = false;
+    otaOpen = false; if (otaExpected) otaAbortPending = true;       // loop() drops the half-sent image (blePoll): Update isn't ours to touch from this task
+    otaExpected = 0; bleNote("disconnected");
     NimBLEDevice::startAdvertising();
   }
 };
@@ -274,7 +302,8 @@ static void bleStart(int puck, const String &key, int pending) {
   adv->addServiceUUID(BLE_SVC);
   adv->setMinInterval(160); adv->setMaxInterval(400);   // 100-250 ms: found within a second or two, cheap to keep up all day
   bleAdvData(adv, puck, key, pending);
-  bleNote(adv->start() ? "advertising" : "advertising FAILED");
+  bleAdvOk = adv->start();
+  bleNote(bleAdvOk ? "advertising" : "advertising FAILED");
 }
 // the number, the key or the number of tracks waiting changed: advertise the new name, hash and count
 static void bleAdvRefresh(int puck, const String &key, int pending) {

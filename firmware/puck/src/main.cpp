@@ -41,8 +41,16 @@
 static const char *FW = WB_FW_VERSION;
 
 // Arduino-ESP32 confirms a freshly flashed image as good before setup() runs unless this says otherwise. We want
-// the probation to really happen (a build that boots but can't talk to the app should roll back), so hold it off:
-// the image is confirmed when the app authenticates over Bluetooth, or after two minutes with the sensors alive.
+// the probation to really happen (a build that boots but can't talk to the app should roll back), so hold it off.
+// The rule (bleAuthed, otaProbationAtSleep):
+//   - a phone gets through over Bluetooth (authenticates; or, on a puck with no key, runs a command): confirmed.
+//   - it crashes or the watchdog bites before that: the bootloader goes back to the old firmware by itself.
+//   - it goes to sleep before that: an image can't stay on probation through deep sleep (the bootloader would take
+//     the old one back on the next wake), so it is settled there. Nobody tried to connect, Bluetooth is up and
+//     advertising, a sensor is alive and it has run a couple of minutes: confirmed, because "no phone came near"
+//     is no reason to undo an update. A phone did connect but never got through: left on probation, so the next
+//     wake is back on the old firmware.
+// Whichever way it goes the puck ends up on firmware that boots: there is nothing here that can loop.
 extern "C" bool verifyRollbackLater() { return true; }
 
 // ---------- pins ----------
@@ -742,9 +750,21 @@ static void armWakeAndSleep() {
   esp_deep_sleep_start();
 }
 
+// New firmware that no phone has got through to yet, and the puck is off to sleep: settle it now (the rule is at the
+// top, by verifyRollbackLater). Not confirmed here = the old firmware is back on the next wake.
+static void otaProbationAtSleep() {
+  if (!appPendingVerify) return;
+  if (!bleEverConnected && bleAdvOk && millis() > OTA_PROBATION_MS && (gpsOk || imuOk)) {
+    esp_ota_mark_app_valid_cancel_rollback(); appPendingVerify = false;
+    Serial.println("New firmware confirmed (it ran cleanly, and no phone tried to connect).");
+  } else Serial.println("New firmware NOT confirmed: the old one comes back on the next wake.");
+}
+
 static void goToSleep(const char *why) {
+  esp_task_wdt_reset();
   if (recording) stopRecording("sleeping");
   saveSettings();
+  otaProbationAtSleep();
   Serial.printf("Sleeping (%s). Press the button or put it on the pad to wake it.\n", why);
   Serial.flush();
   bleStop();
@@ -896,9 +916,28 @@ static bool trackCrc(const String &name, size_t len, uint32_t &crc) {
   return left == 0;
 }
 // firmware over Bluetooth, in pieces
-static bool otaBegin(size_t bytes) { if (recording) stopRecording("firmware update"); transferring = true; led(); return Update.begin(bytes); }
+static void otaAbort() { if (Update.isRunning()) Update.abort(); transferring = false; }      // drop a half-sent image, LED back to normal
+static bool otaBegin(size_t bytes) {
+  otaAbort();                                   // one that was cut off part-way must not stop this one starting
+  if (recording) stopRecording("firmware update");
+  if (!Update.begin(bytes)) return false;
+  transferring = true; led();
+  return true;
+}
 static bool otaWrite(const uint8_t *data, size_t len) { return Update.write((uint8_t *)data, len) == len; }
-static bool otaEnd() { transferring = false; return Update.end(true); }
+static bool otaEnd() {
+  esp_task_wdt_reset();                         // checking the whole image takes a moment
+  const bool ok = Update.end(true);
+  otaAbort();
+  return ok;
+}
+// a restart that was asked for: the track is closed and the settings saved first
+static void restartPuck(const char *why) {
+  if (recording) stopRecording(why);
+  saveSettings();
+  Serial.printf("Restarting (%s).\n", why); Serial.flush();
+  ESP.restart();
+}
 static void bleNote(const char *what) { Serial.printf("BLE: %s\n", what); lastActive = millis(); }
 static void bleAuthed() {
   if (appPendingVerify) { esp_ota_mark_app_valid_cancel_rollback(); appPendingVerify = false; Serial.println("New firmware confirmed."); }
@@ -1125,7 +1164,7 @@ void setup() {
   measureFs(); countTracks();
   flashFull = fsOk && fsFree < FLASH_RESERVE;
 
-  // after an over-the-air update the new image runs once on probation; it's confirmed when the app authenticates (or 2 min alive)
+  // after an over-the-air update the new image runs on probation until a phone gets through to it (see verifyRollbackLater at the top)
   const esp_partition_t *run = esp_ota_get_running_partition();
   esp_ota_img_states_t st;
   if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) appPendingVerify = true;
