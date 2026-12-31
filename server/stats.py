@@ -150,7 +150,9 @@ def compute_stats(path, weather=None):
     for i in range(1, n):
         if pts[i][0] - pts[a][0] < 1000: continue          # hop too short: keep the anchor
         d = _hav_m(pts[a][1], pts[a][2], pts[i][1], pts[i][2])
-        if sog[i] > 0.5: dist += d                         # moving, judged at the hop's end point
+        dt = pts[i][0] - pts[a][0]
+        # a gap in the log (> 60 s) or a glitch (> ~80 kn between fixes) isn't sailing; moving is judged at the hop's end
+        if dt <= 60000 and d / (dt / 1000) <= 40 and sog[i] > 0.5: dist += d
         a = i                                              # the anchor moves on whether or not the hop counted
     moving_ms = 0; s_sum = 0.0; s_cnt = 0
     for i in range(1, len(pts)):
