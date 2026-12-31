@@ -698,7 +698,9 @@ function hopDistance(t, lat, lon, sog, i0, i1) {
   let dist = 0;
   for (let a = Math.max(1, i0) - 1, i = a + 1; i <= i1; i++) {
     if (t[i] - t[a] < 1000) continue;                              // hop too short: keep the anchor
-    if (sog[i] > 0.5) dist += hav(lat[a], lon[a], lat[i], lon[i]);   // the same moving test as before, on the hop's end point
+    const dt = t[i] - t[a], d = hav(lat[a], lon[a], lat[i], lon[i]);
+    // a gap in the log (> 60 s) or a glitch (> ~80 kn between fixes) isn't sailing; moving is judged at the hop's end
+    if (dt <= 60000 && d / (dt / 1000) <= 40 && sog[i] > 0.5) dist += d;
     a = i;                                                         // the anchor moves on whether or not the hop counted
   }
   return dist;
