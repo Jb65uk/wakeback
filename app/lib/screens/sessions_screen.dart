@@ -639,8 +639,10 @@ class _StatsTabState extends State<_StatsTab> {
       try {
         st = await sync.myStats(period, boat: boat);
         src = 'everything you\'ve synced to the server';
-      } on SyncException catch (e) {
-        err = e.message;
+      } catch (e) {
+        // anything at all, not only a SyncException (an answer that can't be read, say): fall back to this
+        // phone's numbers rather than leave the spinner turning for ever
+        err = e is SyncException ? e.message : 'the server\'s answer couldn\'t be read';
       }
     }
     if (st == null) {
@@ -1049,8 +1051,9 @@ class _LeagueTabState extends State<_LeagueTab> {
         people = peopleOf(j);
         classes = classesOf(j);
         src = 'you and your friends, from the server';
-      } on SyncException catch (e) {
-        err = e.message;
+      } catch (e) {
+        // anything at all, not only a SyncException: fall back to this phone's tracks rather than spin for ever
+        err = e is SyncException ? e.message : 'the server\'s answer couldn\'t be read';
       }
     }
     if (people == null) {

@@ -306,7 +306,9 @@ class _PuckScreenState extends State<PuckScreen> {
     }
     if (!mounted) return;
     setState(() => _busy = false);
-    if (!await _connect() || !mounted) {
+    final reached = await _connect();
+    if (!mounted) return; // the page was left meanwhile: nothing to redraw
+    if (!reached) {
       setState(() => _progress = null);
       return;
     }

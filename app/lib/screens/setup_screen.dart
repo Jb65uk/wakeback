@@ -53,6 +53,7 @@ class _SetupScreenState extends State<SetupScreen> {
         bad.add('${f.name}: ${friendly(e)}');
       }
     }
+    if (ok.isNotEmpty) app.tracksChanged(); // the Sails list reloads now, and the new tracks go up with the next sync (now, not in 5 minutes)
     if (!mounted) return;
     final days = ok.toSet().join(', ');
     toast(
@@ -74,8 +75,9 @@ class _SetupScreenState extends State<SetupScreen> {
         if (await app.store.putTrack(day, e.key, utf8.encode(e.value))) n++;
       }
       if ((await app.store.getMeta(day)).isEmpty) await app.store.putMeta(day, demoMeta());
+      app.tracksChanged(); // the Sails list shows it straight away
       if (mounted) {
-        toast(context, n == 0 ? 'The demo day is already there ($day)' : 'Added demo day $day: 3 pucks + a phone GPX, two races, course laid. Open it from the sessions list.');
+        toast(context, n == 0 ? 'The demo day is already there ($day)' : 'Added demo day $day: 3 pucks + a phone GPX, two races, course laid. Open it from the Sails tab.');
       }
     } catch (e) {
       if (mounted) toast(context, 'Couldn\'t make demo day: ${friendly(e)}', error: true);
@@ -120,7 +122,9 @@ class _SetupScreenState extends State<SetupScreen> {
             child: ListTile(
               leading: const Icon(Icons.file_open_outlined),
               title: const Text('Import tracks'),
-              subtitle: const Text('GPX from a phone or watch, or puck CSVs'),
+              subtitle: Text(app.demoMode
+                  ? 'Demo mode: tracks imported now join the demo data, and go with it when you leave the demo'
+                  : 'GPX from a phone or watch, or puck CSVs'),
               onTap: _import,
             ),
           ),
@@ -188,7 +192,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 secondary: const Icon(Icons.science_outlined),
                 title: const Text('Demo pucks'),
                 subtitle: Text(app.demo.lastEvent ??
-                    'Five pretend pucks check in to this phone every 3 s; P4 comes back from sailing after 20 s and its session appears in Sessions.'),
+                    'Five pretend pucks. P4 comes back from sailing after about 20 s and its sail appears in the Sails tab.'),
                 isThreeLine: true,
                 value: app.demo.running,
                 onChanged: (on) => on ? app.demo.start() : app.demo.stop(),

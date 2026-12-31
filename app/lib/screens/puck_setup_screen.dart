@@ -190,9 +190,13 @@ class _PuckSetupScreenState extends State<PuckSetupScreen> {
         _stage = _Stage.done;
       });
     } catch (e) {
-      await ble?.disconnect();
       if (mounted) setState(() => _error = friendly(e));
     } finally {
+      // Every way out lets go of the puck: finished, an error, or the page closed part-way (the early returns
+      // above). Left connected, it stops advertising and can't be found again until the app restarts.
+      try {
+        await ble?.disconnect();
+      } catch (_) {}
       release();
     }
   }

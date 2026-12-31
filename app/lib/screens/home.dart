@@ -8,6 +8,7 @@ import 'record_screen.dart';
 import 'sessions_screen.dart';
 import 'setup_screen.dart';
 import 'web_page.dart';
+import 'welcome_screen.dart' show ApprovalWatch;
 
 /// Three tabs: Sails (your sessions, stats, league), Record, You. Replay isn't a tab: it opens when you
 /// tap a sail, and Sync lives behind the cloud on the Sails tab now that it happens on its own.
@@ -34,12 +35,23 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _pullsSeen = app.watcher.pulls;
     app.watcher.addListener(_onWatcher);
+    ApprovalWatch.instance.approved.addListener(_onApproved);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onApproved()); // in case it came through between the two screens
   }
 
   @override
   void dispose() {
     app.watcher.removeListener(_onWatcher);
+    ApprovalWatch.instance.approved.removeListener(_onApproved);
     super.dispose();
+  }
+
+  /// The account asked for on the welcome screen was approved while you were trying the demo: you're signed in.
+  void _onApproved() {
+    final name = ApprovalWatch.instance.approved.value;
+    if (name == null || !mounted) return;
+    ApprovalWatch.instance.approved.value = null; // said once
+    toast(context, app.demoMode ? 'Approved! You\'re signed in as $name. Leave the demo on the You tab to see your own sailing.' : 'Approved! You\'re signed in as $name.');
   }
 
   void _onWatcher() {
@@ -134,23 +146,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SizedBox(width: 8),
                           const Expanded(child: Text('Demo mode', style: TextStyle(color: Colors.black, fontWeight: FontWeight.w600))),
                           Text('Exit on the You tab', style: TextStyle(color: Colors.black.withValues(alpha: 0.7), fontSize: 12)),
-                        ]),
-                      ),
-                    ),
-                  ),
-                // Replay's own slim bar: the way back to your sails
-                if (_page == _replay && !full)
-                  Material(
-                    color: t.colorScheme.surface,
-                    child: InkWell(
-                      onTap: () => _go(_sails),
-                      child: SizedBox(
-                        height: 40,
-                        child: Row(children: [
-                          const SizedBox(width: 8),
-                          Icon(Icons.arrow_back, size: 20, color: t.colorScheme.onSurfaceVariant),
-                          const SizedBox(width: 8),
-                          Text('Sails', style: t.textTheme.titleSmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                         ]),
                       ),
                     ),
