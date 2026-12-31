@@ -1,7 +1,7 @@
 // The app's local web server: the same URLs and replies as server/app.py, so the real viewer (index.html)
 // runs unchanged inside the app against this phone's sessions. Loopback only — real pucks talk Bluetooth
-// (lib/puck/), not HTTP; the check-in and upload routes are kept for the demo pucks, which pretend to be
-// a dock's fleet.
+// (lib/puck/), not HTTP; the check-in and upload routes are kept for the demo pucks. There is no Dock page
+// and nothing about WiFi here any more.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -21,15 +21,11 @@ class PocketDock {
   TileCache? tiles;
   final AssetLoader assets;
   HttpServer? _server;
-  final DateTime _boot = DateTime.now();
 
   /// Who this phone belongs to (the app's profile / account), for the viewer's "mine vs friends".
   Map<String, String> Function() me = () => const {};
 
-  /// Demo mode on? (shown on the Dock page)
-  bool Function() demoMode = () => false;
-
-  /// A puck (or the phone-upload page) just landed a track: lists can reload.
+  /// A demo puck (or the viewer's import) just landed a track: lists can reload.
   void Function()? onUpload;
 
   PocketDock(this.store, this.assets);
@@ -44,6 +40,19 @@ class PocketDock {
     _server!.listen((req) {
       _handle(req);
     });
+  }
+
+  /// Bind the first of [ports] that's free (0 = any free port), loopback by default. The app asks for the same
+  /// port every time so the viewer's own settings (kept by the WebView per address and port) survive a restart.
+  Future<void> startOnOneOf(List<int> ports, {InternetAddress? address}) async {
+    for (var i = 0; i < ports.length; i++) {
+      try {
+        await start(port: ports[i], address: address);
+        return;
+      } on SocketException {
+        if (i == ports.length - 1) rethrow; // in use (another app, or a copy of this one): try the next
+      }
+    }
   }
 
   Future<void> stop() async {
@@ -106,7 +115,7 @@ class PocketDock {
 
   static const _leafletCss = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
   static const _leafletJs = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
-  static const _pages = {'index.html', 'dock.html', 'leaflet.js', 'leaflet.css'};
+  static const _pages = {'index.html', 'leaflet.js', 'leaflet.css'};
 
   Future<void> _page(HttpRequest req, String name) async {
     if (!_pages.contains(name)) throw const DockError(404, 'not found');
@@ -127,7 +136,6 @@ class PocketDock {
     final seg = req.uri.pathSegments.where((s) => s.isNotEmpty).toList();
 
     if (m == 'GET' && seg.isEmpty) return _page(req, 'index.html');
-    if (m == 'GET' && seg.length == 1 && seg[0] == 'dock') return _page(req, 'dock.html');
     if (m == 'GET' && seg.length == 2 && seg[0] == 'viewer') return _page(req, seg[1]);
     // map tiles: /tiles/<layer>/<z>/<x>/<y>.<png|jpg> from the cache, else fetched and kept
     if (m == 'GET' && seg.length == 5 && seg[0] == 'tiles') {
@@ -195,24 +203,10 @@ class PocketDock {
     if (m == 'POST' && path == 'upload') return _upload(req);
     if (m == 'GET' && path == 'sailors') return _json(req, await store.sailors());
 
-    // pucks
+    // pucks: only the demo's pretend ones check in here (real ones talk Bluetooth); the list is harmless
     if (m == 'POST' && path == 'pucks/checkin') return _json(req, await store.checkin(await _body(req)));
-    // the app asks for a puck to stay on WiFi: told to it in its next check-in reply (phone only; needs no auth, it's loopback)
-    if (m == 'POST' && api.length == 3 && api[0] == 'pucks' && api[2] == 'hold') {
-      final n = int.tryParse(api[1]);
-      if (n == null) throw const DockError(400, 'bad puck');
-      store.holdRequests[n] = DateTime.now().millisecondsSinceEpoch;
-      return _json(req, {'ok': true});
-    }
     if (m == 'GET' && path == 'pucks') return _json(req, await store.pucks());
     if (m == 'GET' && path == 'hello') return _json(req, {'dock': 'wakeback', 'time_ms': DateTime.now().millisecondsSinceEpoch});
-
-    // dock health — a phone can't manage WiFi, so say so (the Dock page hides the WiFi button)
-    if (m == 'GET' && path == 'dock/status') return _json(req, await _status());
-    if (m == 'GET' && path == 'wifi/scan') return _json(req, {'available': false, 'networks': []});
-    if (m == 'POST' && path == 'wifi/connect') {
-      throw const DockError(400, 'The phone can\'t change WiFi from here — use Android\'s WiFi / hotspot settings.');
-    }
     throw const DockError(404, 'not found');
   }
 
@@ -246,34 +240,5 @@ class PocketDock {
         puck: fields['puck'] ?? '', ownerName: fields['owner_name'] ?? '', ownerEmail: fields['owner_email'] ?? '', boat: fields['boat'] ?? '');
     onUpload?.call();
     return _json(req, res);
-  }
-
-  // ------------------------------------------------------------------ phone-specific bits
-
-  Future<bool> _online() async {
-    try {
-      final s = await Socket.connect('1.1.1.1', 53, timeout: const Duration(milliseconds: 1500));
-      s.destroy();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<Map<String, dynamic>> _status() async {
-    return {
-      'online': await _online(),
-      'networks': <Object>[],
-      'can_manage_wifi': false,
-      'demo': demoMode(),
-      'dock_wifi': '',
-      'hostname': 'WakeBack phone',
-      'time_ms': DateTime.now().millisecondsSinceEpoch,
-      'uptime_s': DateTime.now().difference(_boot).inSeconds,
-      'disk_free': null, // Android doesn't tell us cheaply; the Dock page shows "n/a"
-      'disk_total': null,
-      'sessions': await store.dayCount(),
-      'phone': true,
-    };
   }
 }

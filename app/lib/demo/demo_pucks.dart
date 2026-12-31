@@ -1,6 +1,5 @@
-// Port of tools/fake_pucks.py: pretend pucks checking in to the phone's dock over HTTP,
-// the way the club dock's fleet does. P4 comes back from sailing after ~20 s
-// and uploads a fresh session through /api/upload.
+// Pretend pucks for the demo: they report to the app's own local server over HTTP (real pucks talk
+// Bluetooth). P4 comes back from sailing after ~20 s and uploads a fresh session through /api/upload.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -66,14 +65,14 @@ class DemoPucks extends ChangeNotifier {
         .catchError((Object _) {});
     _timer = Timer.periodic(every, (_) => _tick());
     _tick();
-    lastEvent = 'Demo pucks checking in every 3 s. P4 is out sailing and comes back in about 20 s.';
+    lastEvent = 'Demo pucks are running. P4 is out sailing and comes back in about 20 s.';
     notifyListeners();
   }
 
   void stop() {
     _timer?.cancel();
     _timer = null;
-    lastEvent = 'Demo pucks stopped. They drop off the Dock page after 90 s.';
+    lastEvent = 'Demo pucks stopped.';
     notifyListeners();
   }
 
@@ -94,7 +93,7 @@ class DemoPucks extends ChangeNotifier {
             p.onPad = true;
             p.state = 'charging';
             p.backIn = null;
-            lastEvent = 'P$n docked and uploaded ${r['file']} to ${r['session']}';
+            lastEvent = 'P$n came ashore and its track ${r['file']} is in ${r['session']}';
             notifyListeners();
           }
           continue;
@@ -111,7 +110,7 @@ class DemoPucks extends ChangeNotifier {
         });
       }
     } catch (e) {
-      lastEvent = 'Demo pucks can\'t reach the dock: $e';
+      lastEvent = 'Demo pucks can\'t reach the app\'s own server: $e';
       notifyListeners();
     } finally {
       _busy = false;
