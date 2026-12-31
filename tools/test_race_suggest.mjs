@@ -1,5 +1,5 @@
-// Checks the viewer's race suggestions against made-up fleets:  node tools/test_race_suggest.mjs
-// Runs the real suggestRaces() cut straight out of viewer/index.html, so there is one copy of the rules.
+// Checks the viewer's race suggestions against made-up fleets, and its distance rule:  node tools/test_race_suggest.mjs
+// Runs the real suggestRaces() and hopDistance() cut straight out of viewer/index.html, so there is one copy of the rules.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -104,3 +104,33 @@ assert.deepEqual(suggestRaces([boat(31, [{ kind: 'ashore', mins: 30 }], { t0 })]
 assert.deepEqual(suggestRaces([boat(32, [{ kind: 'mill', mins: 3 }], { t0 })]), []);
 
 console.log('race suggestions: all checks passed');
+
+// ---- distance: hops of at least a second (the same rule as server/stats.py and app/lib/dock/stats.dart)
+{
+  const d = html.match(/\/\/ ---- distance:begin[\s\S]*?\/\/ ---- distance:end/);
+  assert.ok(d, 'distance block not found in viewer/index.html');
+  const hopDistance = new Function('hav', d[0] + '\nreturn hopDistance;')(hav);
+  // the old rule, for comparison: every point-to-point hop
+  const every = (b, sog) => { let m = 0; for (let i = 1; i < b.n; i++) if (sog[i] > 0.5) m += hav(b.lat[i - 1], b.lon[i - 1], b.lat[i], b.lon[i]); return m; };
+  const sail = [{ kind: 'race', mins: 40 }];
+  const moving = b => new Float32Array(b.n).fill(4);
+  // 6. the same boat on the same course logged at 1 Hz and at 10 Hz (same seed: same course, own jitter)
+  const slow = boat(41, sail, { t0, hz: 1 }), fast = boat(41, sail, { t0, hz: 10 });
+  const dSlow = hopDistance(slow.t, slow.lat, slow.lon, moving(slow), 0, slow.n - 1), dFast = hopDistance(fast.t, fast.lat, fast.lon, moving(fast), 0, fast.n - 1);
+  const sailed = 4.5 / KN * 40 * 60;   // roughly: 40 minutes at about 4.5 kn through the water
+  assert.ok(Math.abs(dFast - dSlow) / dSlow < 0.05, `10 Hz and 1 Hz agree: ${dFast.toFixed(0)} m vs ${dSlow.toFixed(0)} m`);
+  assert.ok(dFast > sailed * 0.7 && dFast < sailed * 1.1, `10 Hz distance is about what was sailed: ${dFast.toFixed(0)} m of ~${sailed.toFixed(0)} m`);
+  assert.ok(every(fast, moving(fast)) > dFast * 1.5, 'point to point at 10 Hz counts the jitter as miles (what the rule is there to stop)');
+  // 7. a 1 Hz track gives the same answer as before
+  assert.ok(Math.abs(dSlow - every(slow, moving(slow))) < 1e-6, '1 Hz: unchanged');
+  // 8. the moving test is on the hop's end point, and the anchor moves on whether or not the hop counted
+  const t = [0, 1000, 2000, 3000], lat = [53, 53.0001, 53.0002, 53.0003], lon = [-3, -3, -3, -3];
+  const hop = hav(53, -3, 53.0001, -3);
+  assert.ok(Math.abs(hopDistance(t, lat, lon, [4, 4, 0.2, 4], 0, 3) - 2 * hop) < 0.01, 'a stopped end point drops its own hop only');
+  // 9. a race window: starts from the point before the window (max(1, i0) - 1), and an empty window is nothing
+  assert.ok(Math.abs(hopDistance(t, lat, lon, [4, 4, 4, 4], 2, 3) - 2 * hop) < 0.01, 'window from i0 = 2 counts the hops into points 2 and 3');
+  assert.equal(hopDistance(t, lat, lon, [4, 4, 4, 4], 0, -1), 0);
+  // 10. points closer than a second apart are skipped over, not added
+  assert.ok(Math.abs(hopDistance([0, 400, 800, 1200], lat, lon, [4, 4, 4, 4], 0, 3) - 3 * hop) < 0.01, 'one hop from the first point to the first one a second on');
+  console.log('distance: all checks passed');
+}
