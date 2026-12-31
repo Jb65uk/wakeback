@@ -12,8 +12,8 @@ import 'puck_ble.dart';
 import 'puck_pull.dart';
 
 class PuckWatcher extends ChangeNotifier with WidgetsBindingObserver {
-  DockStore Function() store;
-  bool Function() enabled; // has pucks with keys, not demo
+  DockStore Function() store; // the real one, whatever the app is showing
+  bool Function() enabled; // has pucks with keys
 
   /// A pull just finished: what came over (the Sessions tab reloads on this).
   void Function(PullReport r, int puck)? onPulled;
@@ -34,6 +34,12 @@ class PuckWatcher extends ChangeNotifier with WidgetsBindingObserver {
   double progress = 0;
 
   static const every = Duration(seconds: 90);
+
+  /// Pucks whose only waiting files are ones the app can't read (they stay on the puck): how many, and until
+  /// when to leave the puck alone unless its advert says more are waiting. Without this it would be connected
+  /// to every 90 seconds for ever.
+  final _unreadable = <int, (int, DateTime)>{};
+  static const _leaveAlone = Duration(hours: 6);
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
@@ -66,6 +72,7 @@ class PuckWatcher extends ChangeNotifier with WidgetsBindingObserver {
     if (release == null) return;
     _running = true;
     try {
+      await PuckBle.dropStrays(); // nobody holds the link, so a puck still connected was left behind by a screen
       final seen = <int, PuckSeen>{};
       var mine = 0;
       try {
@@ -79,6 +86,8 @@ class PuckWatcher extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (seen.isEmpty && byHand) _say(mine == 0 ? 'No puck of yours heard nearby. Is it awake?' : 'Nothing waiting on your puck.');
       for (final p in seen.values) {
+        final u = _unreadable[p.puck];
+        if (!byHand && u != null && p.pending <= u.$1 && DateTime.now().isBefore(u.$2)) continue;
         PuckBle? b;
         try {
           b = await PuckBle.connectTo(p);
@@ -93,6 +102,11 @@ class PuckWatcher extends ChangeNotifier with WidgetsBindingObserver {
               notifyListeners();
             }
           });
+          if (r.left > 0) {
+            _unreadable[p.puck] = (r.left, DateTime.now().add(_leaveAlone));
+          } else {
+            _unreadable.remove(p.puck);
+          }
           lastEvent = 'Puck ${p.puck}: ${r.sentence}';
           if (r.tracks > 0 || !r.ok) pulls++;
           onPulled?.call(r, p.puck);

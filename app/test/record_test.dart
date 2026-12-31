@@ -105,6 +105,21 @@ void main() {
     expect(g, contains('<speed>2.57</speed>'));
   });
 
+  test('recording names carry the second and a per-phone tag, and are never taken for a puck\'s', () {
+    final l = TrackLog();
+    for (final f in reach(t0 + 7000, 5, 5)) {
+      l.add(f, recording: true);
+    }
+    final a = l.fileBase(tag: 'k3x9'), b = l.fileBase(tag: 'zz82');
+    expect(a, isNot(b)); // two phones starting in the same second still differ
+    expect(RegExp(r'^phone_\d{4}-\d{2}-\d{2}_\d{6}_k3x9$').hasMatch(a), isTrue);
+    expect(RegExp(r'^phone_\d{4}-\d{2}-\d{2}_\d{6}$').hasMatch(l.fileBase()), isTrue);
+    expect(l.fileBase(tag: ' k/3.x9 '), a); // only letters and digits get into the name
+    expect(DockStore.tidyName('$a.csv'), '$a.csv'); // nothing the server would change or refuse
+    expect(safeName.hasMatch('$a.csv'), isTrue);
+    expect(RegExp(r'^puck[_ -]?(\d+)', caseSensitive: false).hasMatch(a), isFalse); // app.py puck_of()
+  });
+
   test('a phone recording lands in Sessions with stats, like a puck', () async {
     final dir = await Directory.systemTemp.createTemp('wakeback_rec');
     final store = DockStore(dir);

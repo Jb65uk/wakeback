@@ -38,6 +38,9 @@ class Recorder extends ChangeNotifier {
 
   bool get active => state != RecState.idle;
 
+  /// The fewest points worth saving as a sail (the puck bins shorter tracks too).
+  static const minFixes = 10;
+
   int get elapsedMs => _accum + (state == RecState.recording && _segStart > 0 ? DateTime.now().millisecondsSinceEpoch - _segStart : 0);
   double get avgKn => elapsedMs > 0 ? log.distNm / (elapsedMs / 3600000) : 0;
 
@@ -183,21 +186,27 @@ class Recorder extends ChangeNotifier {
 
   /// Finish: the track goes into the phone's sessions like any upload (venue, owner, stats, sync).
   /// Returns the store's answer ({session, file, venue_name…}), or null if nothing was recorded.
+  /// Under [minFixes] points there's no sail to save (the Record screen says so and offers to carry on or
+  /// discard): nothing is saved and the recording is left as it is.
   Future<Map<String, dynamic>?> finish() async {
     if (!active) return null;
+    if (log.fixes.length < minFixes) return null;
     if (state == RecState.recording) await pause();
     await _stopGps();
     await _closeDraft();
     final done = log;
     Map<String, dynamic>? res;
-    if (done.fixes.length >= 2) {
+    if (done.fixes.length >= minFixes) {
       // the boat picked on the Record tab goes on the track, so it counts for that boat on your account
       final boat = app.recordBoat;
-      res = await app.store.upload('${done.fileBase()}.csv', Uint8List.fromList(done.toCsv().codeUnits), boat: boat);
+      // always into your own sailing, even while the demo is showing: a real sail must not land in the demo's
+      // throw-away data
+      final store = app.realStore;
+      res = await store.upload('${done.fileBase(tag: app.installTag)}.csv', Uint8List.fromList(done.toCsv().codeUnits), boat: boat);
       if (boat.isEmpty && app.defaultBoat.isNotEmpty) {
         // "no boat" was chosen on purpose: don't let the usual boat be filled in
         try {
-          await app.store.trackSettings('${res['session']}', '${res['file']}', {'boat': ''});
+          await store.trackSettings('${res['session']}', '${res['file']}', {'boat': ''});
         } catch (_) {}
       }
       lastSaved = res;

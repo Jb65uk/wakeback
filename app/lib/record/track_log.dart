@@ -170,10 +170,14 @@ class TrackLog {
     return b.toString();
   }
 
-  /// phone_2026-09-30_1402 (local time the sail started).
-  String fileBase() {
+  /// phone_2026-09-30_140207 (local time the sail started, to the second), and with [tag] (a few letters and
+  /// digits that differ from phone to phone) phone_2026-09-30_140207_k3x9. Sync matches tracks by file name,
+  /// so two people who start recording in the same minute at the same lake must not get the same name.
+  /// Only letters, digits, - and _ (what the server accepts), and it never starts with "puck".
+  String fileBase({String tag = ''}) {
     final d = DateTime.fromMillisecondsSinceEpoch(fixes.isEmpty ? DateTime.now().millisecondsSinceEpoch : fixes.first.t);
     String p(int n) => n.toString().padLeft(2, '0');
-    return 'phone_${d.year}-${p(d.month)}-${p(d.day)}_${p(d.hour)}${p(d.minute)}';
+    final t = tag.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+    return 'phone_${d.year}-${p(d.month)}-${p(d.day)}_${p(d.hour)}${p(d.minute)}${p(d.second)}${t.isEmpty ? '' : '_$t'}';
   }
 }
