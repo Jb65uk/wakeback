@@ -169,7 +169,7 @@ int? cleanGun(Object? v) {
 
 const String unknownVenue = 'unknown';
 final List<Map<String, dynamic>> defaultVenues = [
-  {'id': 'southport-sc', 'name': 'Southport SC (Marine Lake)', 'lat': 53.6503, 'lon': -3.0102, 'radius_m': 1500, 'auto': false},
+  {'id': 'southport-sc', 'name': 'Southport SC (Marine Lake)', 'lat': 53.65827, 'lon': -3.001976, 'radius_m': 1500, 'auto': false},
 ];
 final RegExp sessionRe = RegExp(r'^(\d{4}-\d{2}-\d{2})(?:_([a-z0-9-]+))?$');
 

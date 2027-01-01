@@ -294,7 +294,7 @@ void main() {
     expect(jsonEncode(list), isNot(contains('example.com'))); // emails never leave the dock
     expect((await d.req('GET', '/api/venues')).$2, [
       {'auto': true, 'id': 'near-5339n-319w', 'lat': 53.39, 'lon': -3.19, 'name': 'New venue near 53.39, -3.19', 'radius_m': 1500},
-      {'auto': false, 'id': 'southport-sc', 'lat': 53.6503, 'lon': -3.0102, 'name': 'Southport SC (Marine Lake)', 'radius_m': 1500},
+      {'auto': false, 'id': 'southport-sc', 'lat': 53.65827, 'lon': -3.001976, 'name': 'Southport SC (Marine Lake)', 'radius_m': 1500},
     ]);
     final (sPut, put) = await d.req('PUT', '/api/venues/near-5339n-319w', json: {'name': 'West Kirby SC'});
     expect(sPut, 200);
@@ -502,7 +502,7 @@ void main() {
   test('demo race morning has three pucks, a phone GPX and a laid course', () {
     final files = demoDayFiles(DateTime.utc(2026, 9, 27, 10, 30));
     expect(files.keys.toSet(), {'puck1_103000.csv', 'puck2_103000.csv', 'puck3_103000.csv', 'Steve_phone.gpx'});
-    expect(files['puck1_103000.csv']!.split('\n').length, greaterThan(40000)); // ~1.5 h at 10 Hz
+    expect(files['puck1_103000.csv']!.split('\n').length, greaterThan(28000)); // ~50 min at 10 Hz
     final m = demoMeta();
     expect((m['marks'] as List).length, 3);
     expect((m['lines'] as List).length, 2);

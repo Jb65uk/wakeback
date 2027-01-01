@@ -2,7 +2,7 @@
 import 'dart:math' as math;
 
 const double _kn = 1.943844; // m/s -> knots
-const double centreLat = 53.6503, centreLon = -3.0102; // Marine Lake, Southport (approximate)
+const double centreLat = 53.65827, centreLon = -3.001976; // main, northern part of Marine Lake, Southport (north of the islands)
 
 double _rad(double d) => d * math.pi / 180;
 
@@ -15,13 +15,13 @@ class TrackRow {
 double _mod(double a, double m) => ((a % m) + m) % m;
 
 List<TrackRow> simBoat(double baseKn, int seed, double startOffset, double heelUp,
-    {double wind = 25, required DateTime t0, int laps = 3}) {
+    {double wind = 32, required DateTime t0, int laps = 3}) {
   final r = math.Random(seed);
   final u = [math.sin(_rad(wind)), math.cos(_rad(wind))];
   final v = [math.cos(_rad(wind)), -math.sin(_rad(wind))];
   List<double> mk(double a, double c) => [u[0] * a + v[0] * c, u[1] * a + v[1] * c];
-  final marks = [mk(380, 10), mk(-360, 45), mk(-120, -45)];
-  var x = marks[2][0] + startOffset, y = marks[2][1] - 15;
+  final marks = [mk(180, 0), mk(-180, 32), mk(-60, -28)];
+  var x = marks[2][0] - u[0] * 10 + v[0] * startOffset, y = marks[2][1] - u[1] * 10 + v[1] * startOffset;
   var side = 1, dside = 1, mi = 0, lap = 0;
   var tackT = -99.0;
   const dt = 0.1;
@@ -30,7 +30,7 @@ List<TrackRow> simBoat(double baseKn, int seed, double startOffset, double heelU
   while (s < 3 * 3600 && lap < laps) {
     final tx = marks[mi][0] - x, ty = marks[mi][1] - y;
     final d = math.sqrt(tx * tx + ty * ty);
-    if (d < 12) {
+    if (d < 10) {
       mi = (mi + 1) % 3;
       if (mi == 0) lap++;
       continue;
@@ -41,7 +41,7 @@ List<TrackRow> simBoat(double baseKn, int seed, double startOffset, double heelU
     if (diff.abs() < 42) {
       // beating; port tack (TWA>0) heels to starboard (+)
       final latOff = x * v[0] + y * v[1];
-      if (latOff * side > 60) {
+      if (latOff * side > 38) {
         side = -side;
         tackT = s;
       }
@@ -52,7 +52,7 @@ List<TrackRow> simBoat(double baseKn, int seed, double startOffset, double heelU
     } else if (diff.abs() > 140) {
       // run: sail by the lee-ish angles and gybe down the leg
       final latOff = x * v[0] + y * v[1] - (marks[mi][0] * v[0] + marks[mi][1] * v[1]);
-      if (latOff * dside > 35) {
+      if (latOff * dside > 24) {
         dside = -dside;
         tackT = s;
       }
@@ -113,7 +113,7 @@ List<TrackRow> drift(List<TrackRow> a, List<TrackRow> b, math.Random r, {double 
 /// Race 1 (3 laps), drift, race 2 (2 laps) — one log file, like a real morning.
 List<TrackRow> twoRaces(double baseKn, int seed, double offset, double heel, DateTime t0) {
   final r1 = simBoat(baseKn, seed, offset, heel, t0: t0, laps: 3);
-  final start2 = t0.add(const Duration(minutes: 57));
+  final start2 = t0.add(const Duration(minutes: 35));
   final r2 = simBoat(baseKn * 0.97, seed + 100, -offset, heel, t0: start2, laps: 2);
   return [...r1, ...drift(r1, r2, math.Random(seed)), ...r2];
 }
@@ -153,27 +153,27 @@ String toGpx(String name, List<TrackRow> rows, {int every = 10}) {
 }
 
 /// The course laid for the demo day: marks (all left to starboard) plus start and finish lines.
-Map<String, dynamic> demoMeta({double wind = 25}) {
+Map<String, dynamic> demoMeta({double wind = 32}) {
   final u = [math.sin(_rad(wind)), math.cos(_rad(wind))];
   final v = [math.cos(_rad(wind)), -math.sin(_rad(wind))];
   Map<String, dynamic> ll(double x, double y) =>
       {'lat': centreLat + y / 111320, 'lon': centreLon + x / (111320 * math.cos(_rad(centreLat)))};
   final marks = <Map<String, dynamic>>[];
   for (final e in [
-    ['Windward', 380.0, 10.0],
-    ['Leeward', -360.0, 45.0],
-    ['Mark 3', -120.0, -45.0],
+    ['Windward', 180.0, 0.0],
+    ['Leeward', -180.0, 32.0],
+    ['Mark 3', -60.0, -28.0],
   ]) {
     final name = e[0] as String, a = e[1] as double, c = e[2] as double;
     final x = u[0] * a + v[0] * c, y = u[1] * a + v[1] * c;
     marks.add({'id': name.toLowerCase().replaceAll(' ', ''), 'name': name, 'side': 'stbd', ...ll(x, y)});
   }
-  final m3 = [u[0] * -120 + v[0] * -45, u[1] * -120 + v[1] * -45];
-  final sc = [m3[0] + u[0] * 6, m3[1] - 15 + u[1] * 6];
+  final m3 = [u[0] * -60 + v[0] * -28, u[1] * -60 + v[1] * -28];
+  final sc = [m3[0] - u[0] * 4, m3[1] - u[1] * 4];
   final fc = [m3[0] - u[0] * 18, m3[1] - u[1] * 18];
   final lines = [
-    {'id': 'start', 'kind': 'start', 'a': ll(sc[0] + v[0] * 35, sc[1] + v[1] * 35), 'b': ll(sc[0] - v[0] * 35, sc[1] - v[1] * 35)},
-    {'id': 'finish', 'kind': 'finish', 'a': ll(fc[0] + v[0] * 30, fc[1] + v[1] * 30), 'b': ll(fc[0] - v[0] * 30, fc[1] - v[1] * 30)},
+    {'id': 'start', 'kind': 'start', 'a': ll(sc[0] + v[0] * 30, sc[1] + v[1] * 30), 'b': ll(sc[0] - v[0] * 30, sc[1] - v[1] * 30)},
+    {'id': 'finish', 'kind': 'finish', 'a': ll(fc[0] + v[0] * 25, fc[1] + v[1] * 25), 'b': ll(fc[0] - v[0] * 25, fc[1] - v[1] * 25)},
   ];
   return {'marks': marks, 'fixes': <Object>[], 'lines': lines};
 }

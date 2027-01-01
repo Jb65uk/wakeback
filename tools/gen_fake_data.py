@@ -12,23 +12,24 @@ import argparse, json, math, random, os
 from datetime import datetime, timezone, timedelta
 
 KN = 1.943844                      # m/s -> knots
-CENTRE = (53.6503, -3.0102)        # Marine Lake, Southport (approximate)
+CENTRE = (53.65827, -3.001976)    # main, northern part of Marine Lake, Southport (north of the islands)
+DEMO_WIND = 32                     # along the length of the main lake
 
 def rad(d): return d * math.pi / 180
 
-def sim_boat(base_kn, seed, start_offset, heel_up, wind=25, t0=None, laps=3):
+def sim_boat(base_kn, seed, start_offset, heel_up, wind=DEMO_WIND, t0=None, laps=3):
     R = random.Random(seed)
     u = (math.sin(rad(wind)), math.cos(rad(wind)))       # upwind unit vector
     v = (math.cos(rad(wind)), -math.sin(rad(wind)))      # across-wind unit vector
     mk = lambda a, c: (u[0]*a + v[0]*c, u[1]*a + v[1]*c)
-    marks = [mk(380, 10), mk(-360, 45), mk(-120, -45)]
-    x, y = marks[2][0] + start_offset, marks[2][1] - 15
+    marks = [mk(180, 0), mk(-180, 32), mk(-60, -28)]
+    x, y = marks[2][0] - u[0]*10 + v[0]*start_offset, marks[2][1] - u[1]*10 + v[1]*start_offset
     side, tack_t, mi, lap, dside = 1, -99, 0, 0, 1
     dt, s, rows = 0.1, 0.0, []
     while s < 3*3600 and lap < laps:
         tx, ty = marks[mi][0]-x, marks[mi][1]-y
         d = math.hypot(tx, ty)
-        if d < 12:
+        if d < 10:
             mi = (mi+1) % 3
             if mi == 0: lap += 1
             continue
@@ -36,11 +37,11 @@ def sim_boat(base_kn, seed, start_offset, heel_up, wind=25, t0=None, laps=3):
         diff = ((want - wind + 540) % 360) - 180
         if abs(diff) < 42:                                   # beating
             lat_off = x*v[0] + y*v[1]
-            if lat_off*side > 60: side, tack_t = -side, s
+            if lat_off*side > 38: side, tack_t = -side, s
             hdg, k, heel, pitch = wind + side*42, 0.82, side*heel_up, -1   # port tack (TWA>0) heels to starboard (+)
         elif abs(diff) > 140:                               # run: sail by the lee-ish angles and gybe down the leg
             lat_off = x*v[0] + y*v[1] - (marks[mi][0]*v[0] + marks[mi][1]*v[1])
-            if lat_off*dside > 35: dside, tack_t = -dside, s
+            if lat_off*dside > 24: dside, tack_t = -dside, s
             hdg, k, heel, pitch = wind + 180 - dside*22, 0.95, -dside*heel_up*0.25, 3
         else:
             hdg, k = want, 1.15
@@ -81,7 +82,7 @@ def drift(a, b, R, dt=0.1):
 def two_races(base_kn, seed, offset, heel, t0, gap_min=14):
     """Race 1 (3 laps), drift about for a bit, race 2 (2 laps, different seed). One log file, like a real morning."""
     r1 = sim_boat(base_kn, seed, offset, heel, t0=t0, laps=3)
-    start2 = t0 + timedelta(minutes=57)          # one gun for the whole fleet
+    start2 = t0 + timedelta(minutes=35)          # one gun for the whole fleet
     assert start2 > r1[-1][0] + timedelta(minutes=5), 'race 1 ran too long for the gap'
     r2 = sim_boat(base_kn * 0.97, seed + 100, -offset, heel, t0=start2, laps=2)
     return r1 + drift(r1, r2, random.Random(seed)) + r2
@@ -113,20 +114,20 @@ def main():
         write_csv(os.path.join(d, f'{puck}_{day.strftime("%H%M%S")}.csv'), two_races(kn, seed, off, heel, day))
     write_gpx(os.path.join(d, 'Steve_phone.gpx'), 'Steve', two_races(4.3, 51, 20, 15, day))
     # the course that was laid: same marks the boats sail round, clockwise, so all left to starboard (green)
-    wind = 25
+    wind = DEMO_WIND
     u = (math.sin(rad(wind)), math.cos(rad(wind))); v = (math.cos(rad(wind)), -math.sin(rad(wind)))
     marks = []
-    for name, (a_, c_) in [('Windward', (380, 10)), ('Leeward', (-360, 45)), ('Mark 3', (-120, -45))]:
+    for name, (a_, c_) in [('Windward', (180, 0)), ('Leeward', (-180, 32)), ('Mark 3', (-60, -28))]:
         x, y = u[0]*a_ + v[0]*c_, u[1]*a_ + v[1]*c_
         marks.append({'id': name.lower().replace(' ', ''), 'name': name, 'side': 'stbd',
                       'lat': CENTRE[0] + y/111320, 'lon': CENTRE[1] + x/(111320*math.cos(rad(CENTRE[0])))})
     # start line just upwind of where the boats set off (committee boat at the starboard end), finish line just below Mark 3
     ll = lambda x, y: {'lat': CENTRE[0] + y/111320, 'lon': CENTRE[1] + x/(111320*math.cos(rad(CENTRE[0])))}
-    m3 = (u[0]*-120 + v[0]*-45, u[1]*-120 + v[1]*-45)
-    sc = (m3[0] + u[0]*6, m3[1] - 15 + u[1]*6); fc = (m3[0] - u[0]*18, m3[1] - u[1]*18)
+    m3 = (u[0]*(-60) + v[0]*(-28), u[1]*(-60) + v[1]*(-28))
+    sc = (m3[0] - u[0]*4, m3[1] - u[1]*4); fc = (m3[0] - u[0]*18, m3[1] - u[1]*18)
     lines = [
-        {'id': 'start', 'kind': 'start', 'a': ll(sc[0] + v[0]*35, sc[1] + v[1]*35), 'b': ll(sc[0] - v[0]*35, sc[1] - v[1]*35)},
-        {'id': 'finish', 'kind': 'finish', 'a': ll(fc[0] + v[0]*30, fc[1] + v[1]*30), 'b': ll(fc[0] - v[0]*30, fc[1] - v[1]*30)},
+        {'id': 'start', 'kind': 'start', 'a': ll(sc[0] + v[0]*30, sc[1] + v[1]*30), 'b': ll(sc[0] - v[0]*30, sc[1] - v[1]*30)},
+        {'id': 'finish', 'kind': 'finish', 'a': ll(fc[0] + v[0]*25, fc[1] + v[1]*25), 'b': ll(fc[0] - v[0]*25, fc[1] - v[1]*25)},
     ]
     with open(os.path.join(d, 'meta.json'), 'w') as f:
         json.dump({'marks': marks, 'fixes': [], 'lines': lines}, f, indent=1)
@@ -134,7 +135,7 @@ def main():
     # Tuesday training: one puck, a couple of laps on its own, different wind
     day2 = datetime(2026, 9, 22, 17, 45, tzinfo=timezone.utc)
     d2 = os.path.join(a.out, day2.strftime('%Y-%m-%d') + '_southport-sc'); os.makedirs(d2, exist_ok=True)
-    write_csv(os.path.join(d2, f'puck1_{day2.strftime("%H%M%S")}.csv'), sim_boat(4.7, 71, 0, 10, wind=300, t0=day2, laps=2))
+    write_csv(os.path.join(d2, f'puck1_{day2.strftime("%H%M%S")}.csv'), sim_boat(4.7, 71, 0, 10, wind=(DEMO_WIND + 180) % 360, t0=day2, laps=2))
     print('wrote fake sessions to', os.path.abspath(a.out))
 
 if __name__ == '__main__':
