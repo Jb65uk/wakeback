@@ -74,7 +74,28 @@ def api_errors(e):
     """API errors as JSON ({"error": "..."}), like the phone app's dock; pages keep Flask's HTML."""
     if request.path.startswith('/api/'):
         return jsonify(error=e.description if e.description and not e.description.startswith('The ') else e.name), e.code
+    if e.code == 404 and request.method in ('GET', 'HEAD') and 'text/html' in request.headers.get('Accept', ''):
+        return NOT_FOUND_PAGE, 404, {'Content-Type': 'text/html; charset=utf-8'}
     return e
+
+
+NOT_FOUND_PAGE = '''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Not found · WakeBack</title><link rel="icon" href="/favicon.ico">
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#13293A;color:#EAF2F5;font-family:Barlow,system-ui,-apple-system,'Segoe UI',sans-serif}
+main{max-width:420px;padding:32px 24px;text-align:center}
+img{width:72px;height:72px}
+h1{font-size:28px;margin:16px 0 8px}
+p{color:#8FAAB8;line-height:1.5;margin:0 0 22px}
+a{display:inline-block;background:#FFC72C;color:#13293A;font-weight:600;text-decoration:none;padding:10px 18px;border-radius:6px}
+</style></head>
+<body><main><img src="/favicon.ico" alt="">
+<h1>That page isn't here</h1>
+<p>The link may be old or mistyped. Your sessions and replays are on the main page.</p>
+<a href="/">Back to WakeBack</a>
+</main></body></html>
+'''
 
 
 @app.errorhandler(Exception)
@@ -342,6 +363,14 @@ def migrate_date_folders():
 @app.get('/')
 def index():
     return send_from_directory(VIEWER, 'index.html')
+
+
+@app.get('/favicon.ico')
+def favicon():
+    """The browser tab icon: a boat at the head of its wake, the same as the app icon."""
+    resp = send_from_directory(VIEWER, 'favicon.svg', mimetype='image/svg+xml')
+    resp.headers['Cache-Control'] = 'public, max-age=86400'
+    return resp
 
 
 @app.get('/viewer/<path:p>')

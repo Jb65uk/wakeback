@@ -1,12 +1,13 @@
 # Builds the puck firmware in the cloud and publishes it as a release.
-# Runs on every push that touches firmware/puck, or by hand: Actions tab -> Build puck firmware -> Run workflow.
+# Runs on a push that changes firmware/ (only main publishes a release; other branches keep the build as an artifact), or by hand: Actions tab -> Build puck firmware -> Run workflow.
+# A change to this file alone doesn't build or publish anything (a comment here once shipped a new puck version).
 #   puck.bin       the firmware on its own: the app fetches it from the release and pushes it to the puck over Bluetooth
 #   puck-full.bin  everything (bootloader + partitions + firmware) to flash a brand-new XIAO at address 0x0
 name: Build puck firmware
 
 on:
   push:
-    paths: ['firmware/puck/**', '.github/workflows/build-firmware.yml']
+    paths: ['firmware/**']
   workflow_dispatch:
 
 permissions:

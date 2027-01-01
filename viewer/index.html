@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WakeBack – track overlay</title>
+<!-- inline, so the copy inside the Android app (which only serves index.html and Leaflet) needs no extra file -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2313293A'/%3E%3Cpath d='M12 50 C20 41, 29 45, 33 35 S36 24, 41 21' fill='none' stroke='%234DABF7' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M46 13 L53 35 L46 30.5 L39 35 Z' fill='%23FFC72C' stroke='%2313293A' stroke-width='1.5' stroke-linejoin='round' transform='rotate(40 46 25)'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
@@ -18,6 +20,7 @@
   padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
 }
 *,*::before,*::after{box-sizing:inherit}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0;background:var(--panel);color:var(--ink);font-family:var(--body);font-size:15px}
 button,select,input{font:inherit;color:inherit}
 #app{height:100%;display:grid;grid-template-columns:340px 1fr;grid-template-rows:1fr auto}
@@ -262,6 +265,19 @@ body.big #trailOnlyWrap{display:none}
 .hull svg{width:20px;height:20px;fill:var(--c);stroke:#13293A;stroke-width:1.4;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))}
 .tag b{background:var(--c);color:#13293A;border-radius:3px;padding:0 3px;margin-right:4px;text-shadow:none}
 .tag{position:absolute;left:24px;top:3px;white-space:nowrap;font-family:var(--num);font-weight:600;font-size:14px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000}
+/* label decluttering: a label can move to the other side of its boat or mark, or (boats) drop its name and keep the P-number */
+.lbl-l{left:auto!important;right:24px!important;text-align:right}
+.blabel.lbl-l,.elabel.lbl-l{right:22px!important}
+.lbl-t{left:50%!important;right:auto!important;top:auto!important;bottom:22px!important;transform:translateX(-50%)}
+.lbl-b{left:50%!important;right:auto!important;top:24px!important;transform:translateX(-50%)}
+.tag.lbl-hide .tn,.tag.lbl-hide:not(:has(b)){display:none}
+.tag.lbl-hide b{margin-right:0}
+.lbl-gone{visibility:hidden}
+/* small screens: labels moved clear of each other and of the markers, joined back to their marker by a leader */
+.lbl-lead{position:absolute;left:0;top:0;height:2px;transform-origin:0 50%;pointer-events:none;background:var(--c,#fff);border-radius:1px;box-shadow:0 0 2px #13293A;z-index:-1}
+.boat-ico,.mark-ico{isolation:isolate}
+.tag.lbl-compact:not(:has(b)){background:var(--c);color:#13293A;border-radius:3px;padding:0 3px;text-shadow:none}
+#showAll{flex:0 0 auto;padding:6px 10px;font-size:13px}
 #drop{position:fixed;inset:0;background:rgba(19,41,58,.85);border:3px dashed var(--signal);display:none;align-items:center;justify-content:center;font-family:var(--num);font-size:34px;font-weight:600;z-index:2000;pointer-events:none}
 #drop.show{display:flex}
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 14px;border-radius:6px;font-weight:500;z-index:2100;display:none;max-width:90vw}
@@ -314,6 +330,9 @@ body.big #trailOnlyWrap{display:none}
   body.big #app{grid-template-columns:1fr;grid-template-rows:minmax(180px,1fr) auto auto}
   body.big #cards{grid-row:2;grid-column:1;flex-direction:column;gap:6px;padding:8px 10px;overflow-y:auto;overflow-x:hidden;border-left:0;border-top:1px solid var(--line);max-height:40vh}
   body.big #replay{grid-row:3}
+  /* the tools sheet stops above the replay bar, so Play and the clock stay reachable */
+  body.big #panel{bottom:var(--replayH, 0px);padding-bottom:20px}
+  body.big #replay{position:relative;z-index:1600}
 }
 /* on its side: the map with the boats down the right, and a short chart so the map keeps its height */
 @media (min-width:761px) and (max-height:520px){
@@ -326,6 +345,24 @@ body.big #trailOnlyWrap{display:none}
   #barMain{gap:6px;flex-wrap:nowrap}
   #barMain .btn{padding:8px;white-space:nowrap}
   #clock{font-size:20px}
+}
+/* big screen on a laptop, tablet or projector: the card labels are read from across a room */
+@media (min-width:761px) and (min-height:521px){
+  body.big #cards .card .l{font-size:19px;color:#D3E2EA;font-weight:500}
+  body.big #cards .card .csub{font-size:16px;color:#C3D5DF}
+  body.big #cards .card .v small{font-size:17px;color:#C3D5DF}
+  /* the tools slide in from the left over the map, so the replay bar moves right to keep Play and the clock reachable */
+  body.big:has(#panel.open) #replay{margin-left:340px}
+}
+/* phones: finger-sized targets for the scrubber, the boat show/hide buttons, Rename and Wrong venue? */
+@media (max-width:760px),(max-height:520px),(pointer:coarse){
+  #scrub{height:40px;margin:-8px 0}
+  .boat{grid-template-columns:44px 1fr auto}
+  .boat .sw{width:44px;height:44px;border-width:3px;background-clip:content-box;padding:9px}
+  .boat.off .sw{background:transparent}
+  #venueBar .lnk{min-height:44px;padding:0 8px;margin:-8px 0}
+  .srow{min-height:40px}
+  .srow input{width:24px;height:24px}
 }
 @media (prefers-reduced-motion:reduce){#panel{transition:none}}
 </style>
@@ -385,7 +422,7 @@ body.big #trailOnlyWrap{display:none}
     </div></details>
     <details class="tool" id="t-tacks"><summary>Tacks, gybes &amp; marks</summary><div class="toolbody">
     <div class="train">
-      <label>Analyse <select id="focus" style="flex:1"><option value="">Pick a boat…</option></select></label>
+      <label>Analyse <select id="focus" style="flex:1"><option value="">Pick a boat…</option></select><button type="button" class="btn" id="showAll" hidden title="The other boats are faded while one is analysed">Show all boats</button></label>
       <div class="seg" id="tkFilter"><button data-v="all" class="on">All</button><button data-v="Tack">Tacks</button><button data-v="Gybe">Gybes</button><button data-v="Mark">Marks</button></div>
       <label>Sort <select id="tkSort" style="flex:1"><option value="time">In order</option><option value="loss">Worst first</option><option value="best">Best first</option></select></label>
       <div class="tsum" id="tackSum">Pick a boat to see its tacks and gybes.</div>
@@ -496,6 +533,7 @@ const MAX_DRAW = 4000;        // max points per drawn track
 let boats = [], T = 0, tMin = 0, tMax = 0, playing = false, lastFrame = 0;
 let colourMode = 'boat', timing = 'real', speedMax = 8, colourIdx = 0;
 let wind = null, focusId = '';
+let fadeOthers = true;   // while a boat is analysed the others fade; "Show all boats", closing the analysis or changing the colours brings them back
 let windSrc = null;                 // where the wind came from: 'weather' | 'est' | 'typed'
 let races = [], raceIdx = -1;      // raceIdx -1 = whole session
 let crew = {};                      // who had which puck this session: { puck3: 'Dave', 'Steve_phone.gpx': 'Steve' }
@@ -1058,7 +1096,7 @@ function recomputeAll() { tkSel = null; boats.forEach(computeDerived); computeSt
 function clearLayers(b) { b.layers.forEach(l => map.removeLayer(l)); b.layers = []; b.trail = b.marker = null; }
 function boatIcon(b) {
   return L.divIcon({ className: 'boat-ico', iconSize: [24, 24], iconAnchor: [12, 12],
-    html: `<div class="hull" style="--c:${b.color}"><svg viewBox="0 0 20 20"><path d="M10 1 L16.5 18 L10 14.5 L3.5 18 Z"/></svg></div><span class="tag" style="--c:${b.color}">${puckNum(b) ? `<b>P${puckNum(b)}</b>` : ''}${esc(b.name)}</span>` });
+    html: `<div class="hull" style="--c:${b.color}"><svg viewBox="0 0 20 20"><path d="M10 1 L16.5 18 L10 14.5 L3.5 18 Z"/></svg></div><span class="tag" style="--c:${b.color}">${puckNum(b) ? `<b>P${puckNum(b)}</b>` : ''}<span class="tn">${esc(b.name)}</span></span>` });
 }
 function buildBoat(b) {
   clearLayers(b);
@@ -1097,7 +1135,7 @@ function buildBoat(b) {
       if (run.length > 1) b.layers.push(L.polyline(run, { renderer, color: speedColour((bin + 0.5) / bins * speedMax), weight: 3.5, opacity: 0.9, interactive: false }).addTo(map));
     }
   }
-  const faded = focusId && focusId !== b.id;
+  const faded = othersFaded() && focusId !== b.id;
   if (faded) b.layers.forEach(l => l.setStyle && l.setStyle({ opacity: 0.18 }));
   b.trail = L.polyline([], { renderer, color: colourMode === 'boat' ? b.color : '#fff', weight: 4.5, opacity: faded ? 0.3 : 1, interactive: false }).addTo(map);
   b.marker = L.marker([b.lat[b.i0], b.lon[b.i0]], { icon: boatIcon(b), interactive: false, keyboard: false, opacity: faded ? 0.35 : 1 }).addTo(map);
@@ -1111,7 +1149,274 @@ function buildBoat(b) {
     m.addTo(map); b.layers.push(m);
   }
 }
-function rebuildAll() { boats.forEach(buildBoat); render(); }
+function rebuildAll() { boats.forEach(buildBoat); render(); scheduleLabels(); }
+
+// ---------- labels: keep boat, mark and line names from landing on each other ----------
+// Each label tries its usual place (right of its marker), then the other side, above and below. Lines and marks are
+// placed first, then boats; a boat that still can't fit drops its name and keeps its P-number, and a mark or line
+// name that can't fit anywhere is hidden rather than drawn over another label.
+let labelTimer = 0, labelLast = 0;
+function scheduleLabels(soon) {
+  const wait = soon ? 60 : 220, now = performance.now();
+  if (labelTimer) return;
+  labelTimer = setTimeout(() => { labelTimer = 0; labelLast = performance.now(); declutterLabels(); }, Math.max(0, Math.min(wait, labelLast + wait - now)));
+}
+const LBL_POS = ['', 'lbl-l', 'lbl-t', 'lbl-b'];
+// On a phone the boats, marks and line ends themselves are obstacles too. Every label must be clear of the labels
+// already placed: a crowded mark is shortened (Mark 3 -> M3) or moved a little, and hidden if it still can't fit;
+// crowded boats become P-number badges spread around the cluster, with a leader line back to each boat.
+const smallLabelScreen = matchMedia('(max-width:760px),(max-height:520px)');
+function resetSmallLabels(mapEl) {
+  mapEl.querySelectorAll('.lbl-lead').forEach(e => e.remove());
+  mapEl.querySelectorAll('.lbl-small').forEach(el => {
+    el.style.translate = '';
+    el.classList.remove('lbl-small', 'lbl-compact');
+    if (el._lblFull != null) { el.textContent = el._lblFull; el._lblFull = null; }
+    if (el._lblName != null) { const n = el.querySelector('.tn'); if (n) n.textContent = el._lblName; el._lblName = null; }
+  });
+}
+function shortLabel(text) {
+  const s = text.trim(), m = /^(?:mark|buoy|m)\s*[-#]?\s*(\d+[a-z]?)$/i.exec(s);
+  if (m) return 'M' + m[1];
+  if (s.length <= 4) return s;
+  const words = s.split(/\s+/);
+  if (words.length > 1) return words.map(w => /\d/.test(w) ? w : w[0]).join('').toUpperCase();
+  return s.slice(0, 3);
+}
+function declutterSmall(items, mapEl, mr) {
+  const rect = (x, y, w, h) => ({ left: x, top: y, right: x + w, bottom: y + h, width: w, height: h });
+  const overlap = (a, b, pad = 0) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > -pad &&
+    Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > -pad;
+  const shown = e => {
+    const host = e.closest('.leaflet-marker-icon');
+    return !host || (+getComputedStyle(host).opacity !== 0 && getComputedStyle(host).visibility !== 'hidden' && getComputedStyle(host).display !== 'none');
+  };
+  const icons = [], controls = [];
+  mapEl.querySelectorAll('.boat-ico .hull,.mark-ico .buoy,.end-ico .eb').forEach(e => {
+    if (!shown(e)) return;
+    const host = e.closest('.leaflet-marker-icon'), r = host.getBoundingClientRect();
+    const half = e.classList.contains('hull') ? 11 : e.classList.contains('buoy') ? 10 : 8;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    icons.push({ r: rect(cx - half, cy - half, half * 2, half * 2), host, boat: e.classList.contains('hull') });
+  });
+  mapEl.querySelectorAll('.leaflet-control').forEach(e => {
+    const r = e.getBoundingClientRect(); if (r.width && r.height) controls.push(r);
+  });
+  const placed = [], leaders = [];
+  const inside = r => r.left >= mr.left + 2 && r.right <= mr.right - 2 && r.top >= mr.top + 2 && r.bottom <= mr.bottom - 2;
+  const clearLabels = r => !placed.some(p => overlap(r, p, 2)) && !controls.some(p => overlap(r, p, 1));
+  const iconCost = r => icons.reduce((n, o) => n + (overlap(r, o.r) ? 1 : 0), 0);
+
+  // point on the edge of a box nearest the anchor
+  const edge = (x, y, r) => ({ x: Math.max(r.left, Math.min(x, r.right)), y: Math.max(r.top, Math.min(y, r.bottom)) });
+  // does the segment cross a rectangle? (sampled; there are only a few labels)
+  const crosses = (ax, ay, bx, by, r) => {
+    const n = Math.max(2, Math.ceil(Math.hypot(bx - ax, by - ay) / 6));
+    for (let i = 1; i < n; i++) {
+      const x = ax + (bx - ax) * i / n, y = ay + (by - ay) * i / n;
+      if (x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1) return true;
+    }
+    return false;
+  };
+
+  for (const it of items) {
+    const el = it.el;
+    el.classList.add('lbl-small');
+    it.host = it.kind === 'line' ? null : el.closest('.leaflet-marker-icon');
+    const base = el.getBoundingClientRect();
+    if (it.host) {
+      const h = it.host.getBoundingClientRect();
+      it.x = h.left + h.width / 2; it.y = h.top + h.height / 2;
+    } else { it.x = base.left + base.width / 2; it.y = base.top + base.height / 2; }
+    it.base = base;
+  }
+
+  const find = (it, far, allowIcons) => {
+    const base = it.base, w = base.width, h = base.height, ax = it.x, ay = it.y;
+    if (!w || !h) return null;
+    // distance (px) from the marker of each ring
+    const rings = far ? [14, 34, 54, 76, 98] : [14, 30];
+    const cands = [{ r: rect(base.left, base.top, w, h), ring: 0, order: -1 }];
+    let order = 0;
+    rings.forEach((d, ring) => {
+      const add = (x, y) => cands.push({ r: rect(x, y, w, h), ring, order: order++ });
+      if (ring === 0 && it.kind === 'line') {
+        add(ax - w / 2, ay - 12 - h); add(ax - w / 2, ay + 12);
+        add(ax + 12, ay - h / 2); add(ax - 12 - w, ay - h / 2);
+      }
+      add(ax + d, ay - h / 2); add(ax - d - w, ay - h / 2);
+      add(ax - w / 2, ay - d - h); add(ax - w / 2, ay + d);
+      const dd = Math.max(10, d * .8), side = ring === 0 ? 10 : d;
+      add(ax + side, ay - dd - h); add(ax - side - w, ay - dd - h);
+      add(ax + side, ay + dd); add(ax - side - w, ay + dd);
+      if (ring > 0) {
+        add(ax + d, ay - h / 2 - (h + 4)); add(ax + d, ay - h / 2 + h + 4);
+        add(ax - d - w, ay - h / 2 - (h + 4)); add(ax - d - w, ay - h / 2 + h + 4);
+        add(ax - w - 4, ay - d - h); add(ax + 4, ay - d - h);
+        add(ax - w - 4, ay + d); add(ax + 4, ay + d);
+      }
+    });
+    let best = null;
+    for (const c of cands) {
+      const r = c.r;
+      if (!inside(r) || !clearLabels(r)) continue;
+      const ic = iconCost(r);
+      if (ic && !allowIcons) continue;
+      const e = edge(ax, ay, r), dist = Math.hypot(e.x - ax, e.y - ay);
+      let score = dist + (c.order < 0 ? -3 : 0) + ic * 60 + c.order * .02;
+      if (dist > 20 && placed.some(p => crosses(ax, ay, e.x, e.y, p))) score += 35;
+      if (leaders.some(l => crosses(l.ax, l.ay, l.bx, l.by, r))) score += 35;
+      // keep roughly where it was on the last pass, so labels don't jump about during replay
+      if (elOffset(it.el, base, r)) score -= 8;
+      if (!best || score < best.score) best = { r, score, dist };
+    }
+    return best;
+  };
+  function elOffset(el, base, r) {
+    const p = el._lblPrev;
+    return !!p && Math.abs(p.x - (r.left - base.left)) < 3 && Math.abs(p.y - (r.top - base.top)) < 3;
+  }
+
+  const putSmall = (it, f) => {
+    const el = it.el, r = f.r, dx = r.left - it.base.left, dy = r.top - it.base.top;
+    el._lblPrev = { x: dx, y: dy };
+    if (Math.abs(dx) > .1 || Math.abs(dy) > .1) el.style.translate = dx.toFixed(1) + 'px ' + dy.toFixed(1) + 'px';
+    placed.push(r);
+    if (f.dist > 20) {
+      const e = edge(it.x, it.y, r), len = Math.hypot(e.x - it.x, e.y - it.y);
+      const start = Math.min(len, it.kind === 'line' ? 2 : 11);
+      const ux = (e.x - it.x) / len, uy = (e.y - it.y) / len;
+      const sx = it.x + ux * start, sy = it.y + uy * start;
+      // coordinates inside the marker (or inside the moved line label), so the leader travels with the map
+      let ox, oy, host;
+      if (it.host) { host = it.host; const h = host.getBoundingClientRect(); ox = h.left; oy = h.top; }
+      else { host = el; ox = r.left; oy = r.top; }
+      const lead = document.createElement('span');
+      lead.className = 'lbl-lead';
+      lead.setAttribute('aria-hidden', 'true');
+      const color = el.style.getPropertyValue('--c');
+      if (color) lead.style.setProperty('--c', color);
+      lead.style.left = (sx - ox).toFixed(1) + 'px';
+      lead.style.top = (sy - oy).toFixed(1) + 'px';
+      lead.style.width = Math.max(0, len - start).toFixed(1) + 'px';
+      lead.style.transform = 'rotate(' + Math.atan2(uy, ux) + 'rad)';
+      host.appendChild(lead);
+      leaders.push({ ax: sx, ay: sy, bx: e.x, by: e.y });
+    }
+  };
+  const shorten = it => {
+    const el = it.el;
+    if (it.kind === 'boat') {
+      if (el.querySelector('b')) el.classList.add('lbl-hide');
+      else {
+        const n = el.querySelector('.tn');
+        if (n) { el._lblName = n.textContent; if (n.textContent.length > 8) n.textContent = shortLabel(n.textContent); }
+        el.classList.add('lbl-compact');
+      }
+    } else {
+      el._lblFull = el.textContent;
+      el.textContent = shortLabel(el.textContent);
+    }
+    const b = el.getBoundingClientRect();
+    it.base = b;
+  };
+  const restore = it => {
+    const el = it.el;
+    el.classList.remove('lbl-hide', 'lbl-compact');
+    if (el._lblFull != null) { el.textContent = el._lblFull; el._lblFull = null; }
+    if (el._lblName != null) { const n = el.querySelector('.tn'); if (n) n.textContent = el._lblName; el._lblName = null; }
+    it.base = it.full;
+  };
+
+  const boatsHere = items.filter(i => i.kind === 'boat');
+  for (const it of items) {
+    it.full = it.base;
+    // a marker well off the screen: leave its label where it was
+    if (it.x < mr.left - 30 || it.x > mr.right + 30 || it.y < mr.top - 30 || it.y > mr.bottom + 30) continue;
+    const crowded = it.kind === 'boat' && boatsHere.some(o => o !== it && Math.hypot(o.x - it.x, o.y - it.y) < 36);
+    let f = null;
+    if (crowded) {
+      // a huddle of boats: every one gets a compact badge, spread out around it
+      shorten(it);
+      f = find(it, false, false) || find(it, true, false);
+      if (!f) f = find(it, true, true);
+    } else {
+      f = find(it, false, false);
+      if (!f && it.kind === 'line') f = find(it, true, false);
+      if (!f && it.kind === 'mark') {
+        shorten(it);
+        f = find(it, true, false);
+      }
+      if (!f && it.kind === 'boat') {
+        shorten(it);
+        f = find(it, true, false) || find(it, true, true);
+      }
+      if (!f && it.kind === 'line') {
+        // start and finish stay visible whenever possible
+        f = find(it, true, true);
+        if (!f) { shorten(it); f = find(it, true, true); }
+      }
+    }
+    if (f) putSmall(it, f);
+    else { restore(it); it.el._lblPrev = null; it.el.classList.add('lbl-gone'); }
+  }
+}
+
+function declutterLabels() {
+  const mapEl = map.getContainer(), mr = mapEl.getBoundingClientRect();
+  const items = [];
+  resetSmallLabels(mapEl);
+  const add = (el, kind, pri) => {
+    if (!el) return;
+    el.classList.remove(...LBL_POS.slice(1), 'lbl-hide', 'lbl-gone');
+    const host = el.closest('.leaflet-marker-icon');
+    if (host && (+getComputedStyle(host).opacity === 0 || getComputedStyle(host).visibility === 'hidden')) return;
+    if (getComputedStyle(el).display === 'none') return;
+    items.push({ el, kind, pri });
+  };
+  lineLayer.eachLayer(l => { const t = l.getTooltip && l.getTooltip(); if (t && t._container) add(t._container, 'line', 0); });
+  markLayer.eachLayer(l => { const e = l.getElement && l.getElement(); if (e) add(e.querySelector('.blabel'), 'mark', 1); });
+  boats.forEach(b => { if (b.marker) { const e = b.marker.getElement(); if (e) add(e.querySelector('.tag'), 'boat', 2); } });
+  items.sort((a, b) => a.pri - b.pri);
+  if (smallLabelScreen.matches) { declutterSmall(items, mapEl, mr); return; }
+  const placed = [];
+  const hits = r => placed.some(p => Math.min(r.right, p.right) - Math.max(r.left, p.left) > 1 && Math.min(r.bottom, p.bottom) - Math.max(r.top, p.top) > 1);
+  const inside = r => r.left >= mr.left - 2 && r.right <= mr.right + 2;
+  for (const it of items) {
+    let done = false, first = null;
+    for (const pos of LBL_POS) {
+      it.el.classList.remove(...LBL_POS.slice(1)); if (pos) it.el.classList.add(pos);
+      const r = it.el.getBoundingClientRect();
+      if (!first) first = r;
+      if (!hits(r) && (inside(r) || pos === '')) { placed.push(r); done = true; break; }
+    }
+    if (done) continue;
+    it.el.classList.remove(...LBL_POS.slice(1));
+    if (it.kind === 'boat') {
+      it.el.classList.add('lbl-hide');
+      for (const pos of LBL_POS) {
+        it.el.classList.remove(...LBL_POS.slice(1)); if (pos) it.el.classList.add(pos);
+        const r = it.el.getBoundingClientRect();
+        if (r.width === 0 || (!hits(r) && inside(r))) { if (r.width) placed.push(r); done = true; break; }
+      }
+      if (!done) { it.el.classList.remove(...LBL_POS.slice(1)); placed.push(it.el.getBoundingClientRect()); }
+    } else {
+      // a mark or line name: take the spot that covers the least of what's already placed
+      let best = null;
+      for (const pos of LBL_POS) {
+        it.el.classList.remove(...LBL_POS.slice(1)); if (pos) it.el.classList.add(pos);
+        const r = it.el.getBoundingClientRect();
+        const cost = placed.reduce((c, p) => c + Math.max(0, Math.min(r.right, p.right) - Math.max(r.left, p.left)) * Math.max(0, Math.min(r.bottom, p.bottom) - Math.max(r.top, p.top)), 0);
+        if (!best || cost < best.cost) best = { pos, cost, r };
+      }
+      it.el.classList.remove(...LBL_POS.slice(1)); if (best.pos) it.el.classList.add(best.pos);
+      placed.push(best.r);
+    }
+  }
+}
+map.on('zoomend moveend resize', () => scheduleLabels(true));
+smallLabelScreen.addEventListener('change', () => scheduleLabels(true));
+map.on('zoom move', () => scheduleLabels());
 
 // ---------- timeline ----------
 function recomputeTimeline() {
@@ -1189,7 +1494,7 @@ function render() {
       b.marker.setOpacity(0); b.trail.setLatLngs([]);
       if (nums) { put(live, '–'); setCardVals(b, null); } continue;
     }
-    b.marker.setOpacity((bt > b.wEnd ? 0.55 : 1) * (focusId && focusId !== b.id ? 0.35 : 1));
+    b.marker.setOpacity((bt > b.wEnd ? 0.55 : 1) * (othersFaded() && focusId !== b.id ? 0.35 : 1));
     const c = Math.min(bt, b.wEnd);
     const i = idxAt(b, c), j = Math.min(i + 1, b.n - 1);
     const f = j > i ? (c - b.t[i]) / (b.t[j] - b.t[i]) : 0;
@@ -1201,6 +1506,7 @@ function render() {
     b.trail.setLatLngs(tr);
     if (nums) { put(live, bt > b.wEnd ? 'fin' : steady(b, b.sog, i).toFixed(1) + '<small>kn</small>'); setCardVals(b, i); }
   }
+  scheduleLabels();
   $('#clock').textContent = fmtClock(T);
   if (meta.weather) windCtl.update();
   $('#scrub').value = tMax > tMin ? Math.round((T - tMin) / (tMax - tMin) * 10000) : 0;
@@ -1245,7 +1551,7 @@ function drawChartBase() {
     if (!b.visible || !b.inRace) continue;
     const arr = m === 'sog' ? b.sog : b[m];
     if (!arr) continue;
-    g.strokeStyle = b.color; g.lineWidth = focusId && focusId !== b.id ? 0.6 : 1.6; g.beginPath(); let on = false;
+    g.strokeStyle = b.color; g.lineWidth = othersFaded() && focusId !== b.id ? 0.6 : 1.6; g.beginPath(); let on = false;
     for (let x = 0; x <= w; x++) {
       const bt = tMin + (tMax - tMin) * x / w - shift(b);
       if (bt < b.wStart || bt > b.wEnd) { on = false; continue; }
@@ -1364,10 +1670,38 @@ $('#cardList').addEventListener('click', e => {
   c.classList.toggle('open', openCards.has(id));
 });
 function setBig(on) {
+  const was = document.body.classList.contains('big');
   document.body.classList.toggle('big', on);
+  document.documentElement.style.setProperty('--replayH', $('#replay').offsetHeight + 'px');
   $('#big').textContent = on ? 'Map only' : 'Boat cards';
   if (on) { renderChips(); renderCards(); render(); }
-  setTimeout(() => { map.invalidateSize(); fitCardNames(); drawChartBase(); render(); }, 50);
+  // the map changes size and shape, so fit it again: to the race (or the course) on the big screen, as before otherwise
+  setTimeout(() => { map.invalidateSize(); if (on) fitBig(); else if (was) fit(); fitCardNames(); drawChartBase(); render(); scheduleLabels(); }, 50);
+}
+// Big screen: fill the map with the racing. A chosen race uses its own stretch of each track; the whole session uses
+// the course (marks and line ends) when there is one, else the middle 98% of the tracks so a stray fix can't zoom it out.
+function fitBig() {
+  const vis = boats.filter(b => b.visible && b.inRace); if (!vis.length) return;
+  const pts = [];
+  if (raceIdx < 0) {
+    const c = activeCourse();
+    for (const m of c.marks || []) pts.push([m.lat, m.lon]);
+    for (const l of activeLines()) { pts.push([l.a.lat, l.a.lon], [l.b.lat, l.b.lon]); }
+  }
+  if (pts.length < 2) {
+    const lats = [], lons = [];
+    vis.forEach(b => { for (let i = b.i0; i <= b.i1; i += 5) { lats.push(b.lat[i]); lons.push(b.lon[i]); } });
+    if (!lats.length) return;
+    lats.sort((a, b) => a - b); lons.sort((a, b) => a - b);
+    const q = (a, p) => a[Math.round(p * (a.length - 1))];
+    pts.push([q(lats, 0.01), q(lons, 0.01)], [q(lats, 0.99), q(lons, 0.99)]);
+    if (raceIdx >= 0) { const c = activeCourse(); for (const m of c.marks || []) pts.push([m.lat, m.lon]); }
+  }
+  // whole zoom steps can leave the course at half the height it could fill, so the big screen fits in fractions of a step
+  const snap = map.options.zoomSnap;
+  map.options.zoomSnap = 0.25;
+  map.fitBounds(L.latLngBounds(pts), { padding: [36, 36] });
+  map.options.zoomSnap = snap;
 }
 // In the app the view picks itself. A tablet opens on the boat cards and remembers if you'd rather not. A phone
 // follows the way it's held: upright is the map, on its side is the map with the boats beside it; the button
@@ -1939,8 +2273,11 @@ function renderTacks() {
     : `<div class="empty">No ${tkFilter === 'all' ? 'manoeuvres' : KIND_LBL[tkFilter].toLowerCase()} found${raceIdx >= 0 ? ' in this race' : ''}.</div>`;
   const s = list.querySelector('.tk.sel'); if (s) s.scrollIntoView({ block: 'nearest' });
 }
+function othersFaded() { return !!(focusId && fadeOthers); }
+function updateShowAll() { const b = $('#showAll'); if (b) b.hidden = !othersFaded(); }
+function showAllBoats() { if (!fadeOthers) return; fadeOthers = false; updateShowAll(); rebuildAll(); drawChartBase(); }
 function focusBoat(id) {
-  focusId = id; tkSel = null;
+  focusId = id; tkSel = null; fadeOthers = !!id; updateShowAll();
   renderTacks(); rebuildAll(); drawChartBase();
 }
 $('#tackList').addEventListener('change', e => {
@@ -1978,6 +2315,9 @@ $('#wind').addEventListener('change', e => {
   windCtl.update(); recomputeAll(); renderWx();
 });
 $('#focus').addEventListener('change', e => focusBoat(e.target.value));
+$('#showAll').addEventListener('click', showAllBoats);
+// closing the analysis brings the other boats back (the chosen boat stays chosen for when it's opened again)
+$('#t-tacks').addEventListener('toggle', () => { if (!$('#t-tacks').open) showAllBoats(); });
 const windCtl = L.control({ position: 'topright' });
 windCtl.onAdd = () => { windCtl.el = L.DomUtil.create('div', 'windctl'); windCtl.update(); return windCtl.el; };
 const WX_ARROW = d => `<svg viewBox="0 0 20 20" style="transform:rotate(${d + 180}deg)"><path d="M10 1 L15 12 L10 9.5 L5 12 Z"/></svg>`;
@@ -2329,6 +2669,7 @@ document.querySelectorAll('.seg[data-opt]').forEach(seg => seg.addEventListener(
     $('#speedLegend').style.display = v === 'speed' ? 'block' : 'none';
     $('#tackLegend').style.display = v === 'tack' ? 'flex' : 'none';
     if (v === 'tack' && wind == null) toast('Set the wind (or press Estimate) to colour by tack');
+    fadeOthers = false; updateShowAll();   // comparing colours across the fleet needs every boat at full strength
     rebuildAll();
   }
   if (opt === 'timing') { timing = v; T = -Infinity; recomputeTimeline(); T = tMin; render(); }
@@ -2353,7 +2694,9 @@ map.on('click', () => $('#panel').classList.remove('open'));
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && addingMark) { setAdding(false); return; }
   if (e.key === 'Escape' && addingLine) { setAddingLine(null); return; }
-  if (e.target.matches('input, select')) return;
+  const t = e.target;
+  if (t.isContentEditable || t.matches('select, textarea, input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])')) return;
+  if (e.code === 'Space' && t.matches('button, summary, a, input[type=checkbox], input[type=radio]')) return;   // Space presses the focused control
   if (e.code === 'Space' && boats.length) { e.preventDefault(); setPlaying(!playing); }
   if (e.key === 'b' || e.key === 'B') setBig(!document.body.classList.contains('big'));
   if (e.key === 'f' || e.key === 'F') $('#fs').click();
