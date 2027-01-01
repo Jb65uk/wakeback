@@ -365,6 +365,160 @@ body.big #trailOnlyWrap{display:none}
   .srow input{width:24px;height:24px}
 }
 @media (prefers-reduced-motion:reduce){#panel{transition:none}}
+
+/* ---------- phone-first replay flow (Watch / Analyse, live leaderboard, event timeline) ---------- */
+#app{grid-template-rows:1fr auto auto}
+#panel{grid-row:1/4}
+#map{grid-row:1;grid-column:2;position:relative}
+#leaderboard{grid-row:2;grid-column:2;background:var(--panel);border-top:1px solid var(--line);display:flex;align-items:stretch;gap:6px;padding:6px 12px;overflow-x:auto;overflow-y:hidden;z-index:420}
+#leaderboard[hidden]{display:none!important}
+#replay{grid-row:3;grid-column:2;padding:8px 14px 10px;gap:6px}
+body.big #app{grid-template-rows:1fr auto}
+body.big #leaderboard{display:none!important}
+body.big #replay{grid-row:2;grid-column:1}
+body.big #cards{grid-row:1/3;grid-column:2}
+
+/* Live leaderboard rows */
+.lb-row{flex:0 0 auto;min-width:190px;display:grid;grid-template-columns:22px auto 1fr auto auto;align-items:center;gap:6px;padding:6px 10px;background:var(--panel-2);border:1px solid var(--line);border-left:4px solid var(--c);border-radius:7px;cursor:pointer;text-align:left;color:var(--ink);transition:border-color .15s,background .15s}
+.lb-row:active{transform:scale(.99)}
+.lb-row.following{border-color:var(--signal);background:rgba(255,199,44,.13);box-shadow:inset 0 0 0 1px rgba(255,199,44,.35)}
+.lb-row.waiting{opacity:.55}
+.lb-rank{font-family:var(--num);font-weight:700;font-size:18px;color:var(--muted);text-align:center;line-height:1}
+.lb-row.r1 .lb-rank{color:var(--signal)}
+.lb-row .pb{min-width:28px;height:20px;font-size:13px;padding:0 5px}
+.lb-name{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lb-gap{font-family:var(--num);font-size:14px;font-weight:600;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.lb-gap.lead{color:var(--signal)}
+.lb-gap.fin{color:#2DC653}
+.lb-spd{font-family:var(--num);font-size:17px;font-weight:700;color:var(--c);white-space:nowrap;font-variant-numeric:tabular-nums;min-width:46px;text-align:right}
+.lb-spd small{font-size:11px;font-weight:500;color:var(--muted);margin-left:1px}
+.lb-fol{display:none;color:var(--signal);font-size:12px;margin-left:3px}
+.lb-row.following .lb-fol{display:inline}
+
+/* Floating map race bar + follow pill */
+#mapTopBar{position:absolute;top:10px;right:10px;z-index:800;display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none;max-width:calc(100% - 76px)}
+#mapRaceBar{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;overflow-x:auto;max-width:100%;pointer-events:auto;padding:2px}
+#mapRaceBar:empty{display:none}
+#mapRaceBar .chip{background:rgba(19,41,58,.9);backdrop-filter:blur(4px);white-space:nowrap;min-height:34px;padding:4px 11px;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+#mapRaceBar .chip.on{background:var(--signal);color:var(--panel)}
+#mapRaceBar .chip.save{border-color:var(--signal);color:var(--signal)}
+#followPill{pointer-events:auto;display:inline-flex;align-items:center;gap:6px;background:rgba(19,41,58,.92);border:1.5px solid var(--signal);color:var(--ink);border-radius:999px;padding:5px 12px;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+#followPill .x{color:var(--signal);font-weight:700;font-size:15px;line-height:1}
+
+/* Event-annotated timeline */
+#tlBox{display:flex;flex-direction:column;gap:2px}
+#evCapRow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:18px;font-size:12px;color:var(--muted)}
+#evCap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#evCap b{color:var(--ink);font-weight:600}
+#slowBadge{flex:0 0 auto;background:rgba(255,199,44,.18);color:var(--signal);border:1px solid rgba(255,199,44,.5);border-radius:999px;padding:1px 8px;font-family:var(--num);font-weight:700;font-size:12px;letter-spacing:.02em}
+#tlWrap{position:relative;height:38px;display:flex;align-items:center;user-select:none;touch-action:none}
+#tlRail{position:absolute;left:0;right:0;top:50%;height:6px;transform:translateY(-50%);background:rgba(234,242,245,.15);border-radius:999px;pointer-events:none}
+#tlSegs{position:absolute;left:0;right:0;top:50%;height:10px;transform:translateY(-50%);pointer-events:none}
+.tl-seg{position:absolute;top:0;bottom:0;background:rgba(77,171,247,.32);border:1px solid rgba(77,171,247,.65);border-radius:4px;pointer-events:auto;cursor:pointer}
+.tl-seg.active{background:rgba(255,199,44,.25);border-color:rgba(255,199,44,.75)}
+.tl-seg span{position:absolute;top:-14px;left:3px;font-size:10px;font-family:var(--num);font-weight:700;color:#9CD0FA;white-space:nowrap;pointer-events:none}
+#tlFill{position:absolute;left:0;top:50%;height:6px;transform:translateY(-50%);background:var(--signal);border-radius:999px 0 0 999px;pointer-events:none;width:0%}
+#tlTicks{position:absolute;left:0;right:0;top:0;bottom:0;pointer-events:none;z-index:4}
+.tl-tick{position:absolute;top:50%;transform:translate(-50%,-50%);width:18px;height:36px;padding:0;border:0;background:transparent;cursor:pointer;pointer-events:auto;display:flex;align-items:center;justify-content:center}
+.tl-tick i{display:block;border-radius:999px;transition:transform .12s}
+.tl-tick.k-Gun i{width:4px;height:20px;background:var(--signal);box-shadow:0 0 0 2px #13293A,0 0 6px rgba(255,199,44,.8)}
+.tl-tick.k-Mark i{width:8px;height:8px;background:#4CC9F0;transform:rotate(45deg);border-radius:1px;border:1px solid #13293A}
+.tl-tick.k-Tack i{width:3px;height:12px;background:#FF6B6B}
+.tl-tick.k-Gybe i{width:3px;height:12px;background:#2DC653}
+.tl-tick.k-Turn i{width:3px;height:10px;background:#A0C4FF}
+.tl-tick.cur i{transform:scale(1.35)}
+.tl-tick.k-Mark.cur i{transform:rotate(45deg) scale(1.35)}
+#tlWrap #scrub{position:relative;z-index:3;width:100%;height:38px;margin:0;background:transparent;-webkit-appearance:none;appearance:none;cursor:pointer}
+#tlWrap #scrub::-webkit-slider-runnable-track{height:6px;background:transparent;border:0}
+#tlWrap #scrub::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;border-radius:50%;background:var(--signal);border:2px solid #13293A;box-shadow:0 1px 4px rgba(0,0,0,.55);margin-top:-6px}
+#tlWrap #scrub::-moz-range-track{height:6px;background:transparent;border:0}
+#tlWrap #scrub::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--signal);border:2px solid #13293A;box-shadow:0 1px 4px rgba(0,0,0,.55)}
+
+/* Speed presets & transport */
+#rate{display:none}
+#speedRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sp-group{display:inline-flex;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
+.sp-btn{background:transparent;border:0;border-radius:6px;padding:5px 10px;font-family:var(--num);font-weight:700;font-size:15px;color:var(--muted);cursor:pointer;min-width:36px}
+.sp-btn.on{background:var(--signal);color:var(--panel)}
+#autoSlowBtn{border-radius:999px;padding:5px 11px;font-size:13px;color:var(--muted)}
+#autoSlowBtn.on{border-color:var(--signal);color:var(--signal);background:rgba(255,199,44,.12)}
+#evPrev,#evNext{min-width:38px;justify-content:center;padding:8px 10px;font-size:15px}
+#analyseBtn.on{background:var(--signal);color:var(--panel);border-color:var(--signal);font-weight:600}
+#clock{font-variant-numeric:tabular-nums;font-family:var(--num);font-weight:700;font-size:21px;min-width:68px}
+#clock.pre{color:var(--signal)}
+#replay.disabled #tlBox,#replay.disabled #speedRow,#replay.disabled #evPrev,#replay.disabled #evNext,#replay.disabled #analyseBtn{opacity:.45;pointer-events:none}
+
+/* Big-screen live rank badge on boat cards */
+#bigMore{display:none}
+.card input.nm{flex:1;min-width:0;width:auto}
+.card-rank{display:inline-flex;align-items:center;gap:5px;margin-left:auto;flex:0 0 auto;font-family:var(--num);font-weight:700;font-size:18px;color:var(--muted);white-space:nowrap}
+.card-rank b{color:var(--signal);font-size:20px}
+.card-rank small{font-size:13px;font-weight:600;color:var(--muted)}
+
+/* Swipe-up Analyse bottom sheet (phone) / right drawer (desktop) */
+#analyseBackdrop{position:fixed;inset:0;background:rgba(7,16,24,.5);z-index:1640;opacity:0;pointer-events:none;transition:opacity .2s ease}
+#analyseBackdrop.open{opacity:1;pointer-events:auto}
+#analyseSheet{position:fixed;top:0;right:0;bottom:0;width:410px;max-width:94vw;background:var(--panel);border-left:1px solid var(--line);z-index:1650;display:flex;flex-direction:column;transform:translateX(105%);transition:transform .24s ease;box-shadow:-6px 0 24px rgba(0,0,0,.45)}
+#analyseSheet.open{transform:none}
+#anHeader{display:flex;flex-direction:column;gap:8px;padding:10px 14px 10px;border-bottom:1px solid var(--line);flex:0 0 auto;background:var(--panel)}
+#anGrabRow{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#anGrab{display:none;flex:1;height:28px;align-items:center;justify-content:center;cursor:grab;touch-action:none}
+#anGrab span{width:42px;height:4px;border-radius:999px;background:rgba(234,242,245,.28)}
+#anTitle{font-family:var(--num);font-weight:700;font-size:22px;letter-spacing:.01em}
+#anBoats{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+#anBoats .chip{white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+#anTabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--panel-2);padding:3px;border-radius:8px;border:1px solid var(--line)}
+#anTabs button{background:transparent;border:0;border-radius:6px;padding:7px 4px;font-size:13px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
+#anTabs button.on{background:var(--signal);color:var(--panel)}
+#anBody{flex:1;overflow-y:auto;padding:12px 14px calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:12px}
+.an-pane{display:none;flex-direction:column;gap:10px}
+.an-pane.on{display:flex}
+.an-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.an-kpi{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.an-kpi .v{font-family:var(--num);font-weight:700;font-size:24px;line-height:1;color:var(--signal);font-variant-numeric:tabular-nums}
+.an-kpi .v small{font-size:12px;color:var(--muted);margin-left:2px}
+.an-kpi .l{font-size:11.5px;color:var(--muted);margin-top:3px}
+.an-stats-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.an-stats-tbl th,.an-stats-tbl td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.an-stats-tbl th{color:var(--muted);font-weight:600;font-size:12px}
+.an-stats-tbl td.num{font-family:var(--num);font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+
+/* Phone-first layout (390x844 and similar) */
+@media (max-width:760px){
+  #app{grid-template-columns:1fr;grid-template-rows:minmax(240px,1fr) auto auto}
+  #map{grid-row:1;grid-column:1}
+  #leaderboard{grid-row:2;grid-column:1;flex-direction:column;gap:4px;padding:6px 8px;max-height:150px;overflow-y:auto;overflow-x:hidden}
+  .lb-row{min-width:0;width:100%;min-height:44px;padding:6px 8px;gap:5px}
+  .lb-spd{min-width:42px;font-size:16px}
+  #replay{grid-row:3;grid-column:1;padding:6px 8px calc(8px + env(safe-area-inset-bottom,0px));gap:6px}
+  #chartHome #chart{display:none}
+  #anChartHost #chart{display:block;height:86px;width:100%}
+  #tlWrap{height:44px}
+  #tlWrap #scrub{height:44px}
+  .tl-tick{width:24px;height:44px}
+  #barMain{gap:4px;flex-wrap:nowrap}
+  #barMain .btn,#speedRow .btn,.sp-btn,#anTabs button,#anClose,#anBoats .chip,#mapRaceBar .chip,#followPill{min-height:44px}
+  #evPrev,#evNext{min-width:40px;padding:0 6px}
+  #play{padding:0 11px;font-size:14px}
+  #clock{font-size:17.5px;min-width:54px;letter-spacing:-.01em}
+  #analyseBtn,#togglePanel{padding:0 8px;font-size:13.5px}
+  #speedRow{gap:4px;flex-wrap:nowrap;overflow-x:auto}
+  .sp-btn{min-width:38px;padding:0 7px;font-size:15px}
+  #autoSlowBtn{white-space:nowrap;padding:0 9px;font-size:12.5px}
+  #more{min-height:44px;padding:0 9px;font-size:13px}
+  #speedRow #big{display:none}
+  #bigMore{display:inline-flex}
+  #barMore .btn{min-height:44px}
+  #analyseSheet{top:auto;left:0;right:0;bottom:0;width:auto;max-width:none;height:70vh;max-height:calc(100% - 64px);border-left:0;border-top:1px solid var(--line);border-radius:16px 16px 0 0;transform:translateY(105%);box-shadow:0 -8px 28px rgba(0,0,0,.5)}
+  #analyseSheet.open{transform:none}
+  #anGrab{display:flex}
+  #anTitle{display:none}
+  body.big #app{grid-template-rows:minmax(180px,1fr) auto auto}
+  body.big #cards{grid-row:2;grid-column:1}
+  body.big #replay{grid-row:3;grid-column:1}
+}
+@media (prefers-reduced-motion:reduce){#analyseSheet,#analyseBackdrop{transition:none}}
+
 </style>
 </head>
 <body>
@@ -489,34 +643,93 @@ body.big #trailOnlyWrap{display:none}
     </div>
   </div>
 
+  <section id="leaderboard" aria-label="Live leaderboard" hidden></section>
+
   <section id="replay" class="disabled" aria-label="Replay">
-    <!-- On a wide screen the two groups run together as one row. On a phone the first is the bar and the
-         second sits behind More, so the map keeps the height. -->
-    <div class="row" id="bar">
-      <div id="barMain">
-      <button class="btn primary" id="play">Play</button>
-      <span id="clock">--:--:--</span>
-      <select id="rate" aria-label="Replay speed">
-        <option value="1">1×</option><option value="5">5×</option><option value="10" selected>10×</option><option value="30">30×</option><option value="60">60×</option>
-      </select>
-      <span class="spacer"></span>
-      <button class="btn" id="big">Boat cards</button>
-      <button class="btn" id="togglePanel">Stats &amp; tools</button>
-      <button class="btn" id="more" aria-expanded="false" aria-controls="barMore">More</button>
+    <div id="tlBox">
+      <div id="evCapRow">
+        <span id="evCap">Load a session to replay</span>
+        <span id="slowBadge" hidden>1.5× start</span>
       </div>
-      <div id="barMore">
-      <select id="metric" aria-label="Chart data"><option value="sog">Chart: speed</option><option value="heel">Chart: heel</option><option value="pitch">Chart: pitch</option><option value="twa">Chart: wind angle</option><option value="vmg">Chart: VMG</option></select>
-      <label class="row" style="gap:6px;color:var(--muted)" id="trailOnlyWrap"><input type="checkbox" id="trailOnly"> Trails only</label>
-      <label class="row" style="gap:6px;color:var(--muted)"><input type="checkbox" id="loop"> Loop</label>
-      <span class="spacer"></span>
-      <button class="btn" id="fit">Fit</button>
-      <button class="btn" id="fs">Full screen</button>
+      <div id="tlWrap">
+        <div id="tlRail"></div>
+        <div id="tlSegs"></div>
+        <div id="tlFill"></div>
+        <div id="tlTicks"></div>
+        <input type="range" id="scrub" min="0" max="10000" value="0" aria-label="Replay position">
       </div>
     </div>
-    <canvas id="chart" aria-label="Speed over time, click to jump"></canvas>
-    <input type="range" id="scrub" min="0" max="10000" value="0" aria-label="Replay position">
+    <div id="chartHome"><canvas id="chart" aria-label="Speed over time, click to jump"></canvas></div>
+    <div class="row" id="bar">
+      <div id="barMain">
+        <button class="btn" id="evPrev" type="button" title="Previous event ([)" aria-label="Previous event"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="2.2" height="10" rx="1"/><path d="M13.5 3.2L6.2 8l7.3 4.8V3.2z"/></svg></button>
+        <button class="btn primary" id="play" type="button">Play</button>
+        <button class="btn" id="evNext" type="button" title="Next event (])" aria-label="Next event"><svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="11.8" y="3" width="2.2" height="10" rx="1"/><path d="M2.5 3.2L9.8 8l-7.3 4.8V3.2z"/></svg></button>
+        <span id="clock">--:--:--</span>
+        <select id="rate" aria-label="Replay speed">
+          <option value="1">1×</option><option value="5">5×</option><option value="10" selected>10×</option><option value="30">30×</option><option value="60">60×</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn" id="analyseBtn" type="button" aria-expanded="false" aria-controls="analyseSheet">Analyse</button>
+        <button class="btn" id="togglePanel" type="button">Tools</button>
+      </div>
+      <div id="speedRow">
+        <div class="sp-group" id="speedBtns" role="group" aria-label="Replay speed presets">
+          <button class="sp-btn" type="button" data-speed="1">1×</button>
+          <button class="sp-btn" type="button" data-speed="5">5×</button>
+          <button class="sp-btn on" type="button" data-speed="10">10×</button>
+          <button class="sp-btn" type="button" data-speed="30">30×</button>
+        </div>
+        <button class="btn on" id="autoSlowBtn" type="button" aria-pressed="true" title="Automatically slow to 1.5× for 20 s around the start gun">Start 1.5×</button>
+        <span class="spacer"></span>
+        <button class="btn" id="big" type="button">Boat cards</button>
+        <button class="btn" id="more" type="button" aria-expanded="false" aria-controls="barMore">More</button>
+      </div>
+      <div id="barMore">
+        <select id="metric" aria-label="Chart data"><option value="sog">Chart: speed</option><option value="heel">Chart: heel</option><option value="pitch">Chart: pitch</option><option value="twa">Chart: wind angle</option><option value="vmg">Chart: VMG</option></select>
+        <label class="row" style="gap:6px;color:var(--muted)" id="trailOnlyWrap"><input type="checkbox" id="trailOnly"> Trails only</label>
+        <label class="row" style="gap:6px;color:var(--muted)"><input type="checkbox" id="loop"> Loop</label>
+        <span class="spacer"></span>
+        <button class="btn" id="bigMore" type="button">Boat cards</button>
+        <button class="btn" id="fit" type="button">Fit</button>
+        <button class="btn" id="fs" type="button">Full screen</button>
+      </div>
+    </div>
   </section>
 </div>
+<div id="analyseBackdrop" hidden></div>
+<aside id="analyseSheet" aria-label="Analyse boat" aria-hidden="true">
+  <div id="anHeader">
+    <div id="anGrabRow">
+      <span id="anTitle">Analyse</span>
+      <div id="anGrab" role="button" tabindex="0" aria-label="Swipe down to close"><span></span></div>
+      <button class="btn primary" id="anClose" type="button">Done</button>
+    </div>
+    <div id="anBoats" aria-label="Pick boat to analyse"></div>
+    <div id="anTabs" role="tablist">
+      <button type="button" role="tab" data-antab="tacks" class="on">Tacks</button>
+      <button type="button" role="tab" data-antab="sf">Start/Fin</button>
+      <button type="button" role="tab" data-antab="wind">Wind/VMG</button>
+      <button type="button" role="tab" data-antab="stats">Stats</button>
+    </div>
+  </div>
+  <div id="anBody">
+    <div class="an-pane on" data-anpane="tacks"><div id="anTacksHost"></div></div>
+    <div class="an-pane" data-anpane="sf">
+      <div id="anGunHost"></div>
+      <div id="anSfHost"></div>
+      <div class="empty" id="anSfEmpty" hidden>No start or finish line set for this race. Open <b>Tools → Course, start &amp; finish</b> to add one.</div>
+    </div>
+    <div class="an-pane" data-anpane="wind">
+      <div class="an-kpis" id="anKpis"></div>
+      <div id="anChartHost"></div>
+      <div id="anWindHost"></div>
+    </div>
+    <div class="an-pane" data-anpane="stats">
+      <div id="anStatsHost"></div>
+    </div>
+  </div>
+</aside></div>
 <div id="drop">Drop GPX or CSV files</div>
 <div id="toast" role="status"></div>
 
@@ -721,11 +934,15 @@ const shift = b => timing === 'align' ? -b.startMove : 0;
 
 // ---------- wind-derived data and manoeuvres ----------
 const angDiff = (a, b) => ((a - b + 540) % 360) - 180;   // signed, -180..180
+let followId = '', previewSugIdx = -1, autoSlow = true, analyseOpen = false, analyseTab = 'tacks', tlEvents = [], activeEvCap = '';
+const activeRaceObj = () => raceIdx >= 0 ? races[raceIdx] : (previewSugIdx >= 0 && sug && sug[previewSugIdx] ? sug[previewSugIdx] : null);
 function setWindow(b) {
-  const r = raceIdx >= 0 ? races[raceIdx] : null;
+  const r = activeRaceObj();
   if (r && (r.end <= b.start || r.start >= b.end)) { b.inRace = false; b.i0 = 0; b.i1 = -1; b.wStart = b.wEnd = b.start; return; }
   b.inRace = true;
-  b.i0 = r ? Math.min(b.n - 1, idxAt(b, r.start) + (b.t[idxAt(b, r.start)] < r.start ? 1 : 0)) : 0;
+  // include a 35 s pre-start lead-in so opening a race parked 30 s before the gun always has track to watch
+  const rStart = r ? Math.max(b.start, r.start - 35000) : b.start;
+  b.i0 = r ? Math.min(b.n - 1, idxAt(b, rStart) + (b.t[idxAt(b, rStart)] < rStart ? 1 : 0)) : 0;
   b.i1 = r ? idxAt(b, r.end) : b.n - 1;
   b.wStart = b.t[b.i0]; b.wEnd = b.t[b.i1];
 }
@@ -1429,6 +1646,7 @@ function recomputeTimeline() {
   speedMax = Math.max(4, Math.ceil(Math.max(...boats.map(b => b.p98)) + 0.5));
   $('#legMax').textContent = speedMax + ' kn';
   $('#replay').classList.toggle('disabled', !boats.length);
+  if (typeof renderTimelineMeta === 'function') renderTimelineMeta();
   drawChartBase();
 }
 function fmtClock(t) {
@@ -1507,9 +1725,27 @@ function render() {
     if (nums) { put(live, bt > b.wEnd ? 'fin' : steady(b, b.sog, i).toFixed(1) + '<small>kn</small>'); setCardVals(b, i); }
   }
   scheduleLabels();
-  $('#clock').textContent = fmtClock(T);
+  const gun = sfState && sfState.gun;
+  const clkEl = $('#clock');
+  if (boats.length && gun && T < gun && gun - T <= 600000) {
+    clkEl.textContent = 'T-' + mmss((gun - T) / 1000);
+    clkEl.classList.add('pre');
+  } else {
+    clkEl.textContent = fmtClock(T);
+    clkEl.classList.remove('pre');
+  }
   if (meta.weather) windCtl.update();
-  $('#scrub').value = tMax > tMin ? Math.round((T - tMin) / (tMax - tMin) * 10000) : 0;
+  const frac = tMax > tMin ? Math.max(0, Math.min(1, (T - tMin) / (tMax - tMin))) : 0;
+  $('#scrub').value = Math.round(frac * 10000);
+  const fillEl = $('#tlFill'); if (fillEl) fillEl.style.width = (frac * 100).toFixed(3) + '%';
+  if (followId) {
+    const fb = boats.find(x => x.id === followId && x.visible && x.inRace && x.marker);
+    if (fb) {
+      const p = fb.marker.getLatLng();
+      if (p && (T - shift(fb)) >= fb.wStart) map.panTo(p, { animate: false });
+    }
+  }
+  if (nums) { renderLeaderboard(); updateAnalyseLive(); highlightActiveTick(); }
   drawChart();
 }
 let raf = 0;   // the replay's pending animation frame (0 = none), so there is only ever one loop
@@ -1518,7 +1754,11 @@ function loop(now) {
   if (!playing || document.hidden) return;   // hidden: wait; coming back restarts it from this moment
   // a long gap between frames (the tab was in the background, the phone was busy) is not replay time
   const dt = lastFrame ? Math.min(250, now - lastFrame) : 0; lastFrame = now;
-  T += dt * +$('#rate').value;
+  const baseRate = +$('#rate').value || 10;
+  const gun = sfState && sfState.gun;
+  const inSlow = autoSlow && gun && baseRate > 2 && T >= gun - 10000 && T <= gun + 10000;
+  const sb = $('#slowBadge'); if (sb) sb.hidden = !inSlow;
+  T += dt * (inSlow ? 1.5 : baseRate);
   if (T >= tMax) { if ($('#loop').checked) T = tMin; else { T = tMax; setPlaying(false); } }
   render();
   if (playing && !raf) raf = requestAnimationFrame(loop);
@@ -1526,7 +1766,7 @@ function loop(now) {
 function setPlaying(p) {
   playing = p; $('#play').textContent = p ? 'Pause' : 'Play';
   if (p) { if (T >= tMax) T = tMin; lastFrame = 0; if (!raf && !document.hidden) raf = requestAnimationFrame(loop); }
-  else render();   // paused: the exact readings for this moment
+  else { const sb = $('#slowBadge'); if (sb) sb.hidden = true; render(); }   // paused: the exact readings for this moment
 }
 
 // ---------- speed chart ----------
@@ -1674,7 +1914,7 @@ function setBig(on) {
   document.body.classList.toggle('big', on);
   document.documentElement.style.setProperty('--replayH', $('#replay').offsetHeight + 'px');
   $('#big').textContent = on ? 'Map only' : 'Boat cards';
-  if (on) { renderChips(); renderCards(); render(); }
+  if (on) { renderChips(); renderCards(); render(); renderLeaderboard(); }
   // the map changes size and shape, so fit it again: to the race (or the course) on the big screen, as before otherwise
   setTimeout(() => { map.invalidateSize(); if (on) fitBig(); else if (was) fit(); fitCardNames(); drawChartBase(); render(); scheduleLabels(); }, 50);
 }
@@ -1783,16 +2023,41 @@ async function loadRaces() {
   races = races.filter(r => r && isFinite(r.start) && isFinite(r.end) && r.end > r.start).sort((a, b) => a.start - b.start);
   races.forEach(r => { r.marks = Array.isArray(r.marks) ? r.marks : []; r.lines = Array.isArray(r.lines) ? r.lines : []; });
 }
+function parkBeforeStart() {
+  const r = activeRaceObj();
+  const gun = (sfState && sfState.gun) || (r && r.gun) || (r && r.start) || null;
+  if (gun && tMax > tMin) T = Math.max(tMin, Math.min(tMax, gun - 30000));
+  else T = tMin;
+}
+function fitCourse() {
+  const pts = [];
+  activeMarks().forEach(m => pts.push([m.lat, m.lon]));
+  activeLines().forEach(l => { pts.push([l.a.lat, l.a.lon]); pts.push([l.b.lat, l.b.lon]); });
+  const vis = boats.filter(b => b.visible && b.inRace);
+  vis.forEach(b => {
+    const step = Math.max(1, Math.floor((b.i1 - b.i0) / 80));
+    for (let i = b.i0; i <= b.i1; i += step) pts.push([b.lat[i], b.lon[i]]);
+  });
+  if (pts.length >= 2) { map.fitBounds(pts, { padding: [28, 28] }); return; }
+  fit();
+}
 function selectRace(i) {
-  raceIdx = i; T = -Infinity;
+  raceIdx = i; previewSugIdx = -1; T = -Infinity;
   if (meta.weather && (windSrc === 'weather' || wind == null)) applyWeatherWind();
   map.closePopup();
-  recomputeAll(); recomputeTimeline(); T = tMin; renderRaces(); renderMarks(); renderWx(); render(); fit();
+  recomputeAll(); recomputeTimeline(); parkBeforeStart(); renderRaces(); renderMarks(); renderWx(); renderTimelineMeta(); render(); fitCourse();
+}
+function selectPreviewSug(idx) {
+  raceIdx = -1; previewSugIdx = idx; T = -Infinity;
+  if (meta.weather && (windSrc === 'weather' || wind == null)) applyWeatherWind();
+  map.closePopup();
+  recomputeAll(); recomputeTimeline(); parkBeforeStart(); renderRaces(); renderMarks(); renderWx(); renderTimelineMeta(); render(); fitCourse();
 }
 function renderRaces() {
   const chips = `<button class="chip${raceIdx < 0 ? ' on' : ''}" data-race="-1">Whole session</button>`
     + races.map((r, i) => `<button class="chip${i === raceIdx ? ' on' : ''}" data-race="${i}">${esc(r.name)}</button>`).join('');
   $('#raceChips').innerHTML = boats.length ? chips : '';
+  if (typeof renderMapRaceBar === 'function') renderMapRaceBar();
   $('#raceChipsBig').innerHTML = races.length ? chips : '';
   $('#raceTitle').textContent = raceIdx >= 0 ? `${races[raceIdx].name}  ${hhmm(races[raceIdx].start)}–${hhmm(races[raceIdx].end)}` : (boats.length ? 'Whole session' : '');
   $('#raceEdit').innerHTML = races.map((r, i) => `<div class="rrow"><input type="text" data-rn="${i}" value="${esc(r.name)}" aria-label="Race name"><input type="time" data-rs="${i}" value="${hhmm(r.start)}" aria-label="${esc(r.name)} start"><input type="time" data-re="${i}" value="${hhmm(r.end)}" aria-label="${esc(r.name)} end"><button class="rm" data-rr="${i}">Delete</button></div>`).join('');
@@ -2606,7 +2871,20 @@ async function addBoats(list) {
   renderMarks();
   renderWx();
   applyFriends();
-  recomputeTimeline(); T = tMin; renderList(); renderCards(); renderTacks(); renderRaces(); rebuildAll(); fit();
+  recomputeTimeline(); renderList(); renderCards(); renderTacks(); renderRaces();
+  // Ready-to-watch: select Race 1 (or preview the first likely suggested race) and park 30 s before the gun
+  if (boats.length) {
+    if (races.length > 0 && raceIdx < 0) {
+      raceIdx = 0; previewSugIdx = -1;
+      boats.forEach(computeDerived); computeStartFinish(); recomputeTimeline();
+    } else if (!races.length && sug && sug.length && previewSugIdx < 0) {
+      const idx = sug.findIndex(x => x.conf !== 'low');
+      previewSugIdx = idx >= 0 ? idx : 0;
+      boats.forEach(computeDerived); computeStartFinish(); recomputeTimeline();
+    }
+    parkBeforeStart();
+  } else { T = tMin; }
+  renderRaces(); renderTimelineMeta(); rebuildAll(); renderLeaderboard(); setTimeout(() => { map.invalidateSize(); fitCourse(); }, 80);
 }
 function fit() {
   const vis = boats.filter(b => b.visible && b.inRace); if (!vis.length) return;
@@ -2656,7 +2934,7 @@ $('#export').addEventListener('click', () => {
   a.download = `wakeback-${d}.gpx`; document.body.appendChild(a); a.click(); a.remove();
   toast('Downloaded ' + a.download);
 });
-$('#clear').addEventListener('click', () => { dock.session = null; boats.forEach(clearLayers); boats = []; colourIdx = 0; focusId = ''; tkSel = null; crew = {}; races = []; raceIdx = -1; meta = { marks: [], fixes: [], lines: [] }; skipFiles.clear(); setWind(null); setAdding(false); addingLine = null; sfState = null; renderWx(); setPlaying(false); recomputeTimeline(); renderList(); renderCards(); renderTacks(); renderRaces(); render(); });
+$('#clear').addEventListener('click', () => { dock.session = null; boats.forEach(clearLayers); boats = []; colourIdx = 0; focusId = ''; followId = ''; previewSugIdx = -1; tkSel = null; crew = {}; races = []; raceIdx = -1; meta = { marks: [], fixes: [], lines: [] }; skipFiles.clear(); setWind(null); setAdding(false); addingLine = null; sfState = null; if (typeof closeAnalyse === 'function') closeAnalyse(); if (typeof updateFollowPill === 'function') updateFollowPill(); renderWx(); setPlaying(false); recomputeTimeline(); renderList(); renderCards(); renderTacks(); renderRaces(); renderTimelineMeta(); render(); });
 $('#metric').addEventListener('change', drawChartBase);
 
 // ---------- controls ----------
@@ -2757,12 +3035,447 @@ $('#demo').addEventListener('click', async () => {
   $('#clear').click();
   await addBoats([simBoat('James 5154', 4.6, 11, 0, 12, 'puck1'), simBoat('Dave', 4.4, 23, 8, 5, 'puck2'), simBoat('Mike', 4.2, 37, -8, 24, 'puck3')]);
   if (wind == null) { setWind(32, 'typed'); windCtl.update(); }   // the wind the demo boats are sailing in
-  meta.marks = demoMarks(); meta.lines = demoLines(); saveMeta(); recomputeAll(); renderMarks(); renderWx();
-  toast('Demo loaded: three Solos, three laps. Press Play; Boat cards shows each boat\'s numbers.');
+  meta.marks = demoMarks(); meta.lines = demoLines(); saveMeta(); recomputeAll(); renderMarks(); renderWx(); parkBeforeStart(); renderTimelineMeta(); render(); fitCourse();
+  toast('Demo ready: parked before the start gun. Tap Play, or tap a boat to follow.');
 });
 
 // inside the WakeBack app the demo only shows in demo mode (the app adds ?demo=1)
 if (window.WakeBackApp && !new URLSearchParams(location.search).has('demo')) document.body.classList.add('nodemo');
+
+// ---------- Phone-first Replay Flow: live leaderboard, follow mode, event timeline, speed presets, Analyse sheet ----------
+// Mount floating race bar + follow pill inside #map so Leaflet never swallows taps on them
+const mapTopBar = document.createElement('div');
+mapTopBar.id = 'mapTopBar';
+mapTopBar.innerHTML = '<div id="mapRaceBar"></div><button id="followPill" type="button" hidden><span id="followTxt"></span><span class="x" aria-hidden="true">&times;</span></button>';
+$('#map').appendChild(mapTopBar);
+L.DomEvent.disableClickPropagation(mapTopBar);
+L.DomEvent.disableScrollPropagation(mapTopBar);
+
+function renderMapRaceBar() {
+  const bar = $('#mapRaceBar'); if (!bar) return;
+  if (!boats.length) { bar.innerHTML = ''; return; }
+  if (races.length) {
+    bar.innerHTML = races.map((r, i) => `<button type="button" class="chip${i === raceIdx ? ' on' : ''}" data-mrace="${i}">${esc(r.name)}</button>`).join('')
+      + `<button type="button" class="chip${raceIdx < 0 ? ' on' : ''}" data-mrace="-1">All</button>`;
+  } else if (sug && sug.length) {
+    bar.innerHTML = sug.map((s, i) => `<button type="button" class="chip${i === previewSugIdx ? ' on' : ''}" data-msug="${i}">Race ${i + 1}${s.conf === 'low' ? '?' : ''}</button>`).join('')
+      + `<button type="button" class="chip${previewSugIdx < 0 ? ' on' : ''}" data-msug="-1">All</button>`
+      + `<button type="button" class="chip save" data-msave="1" title="Save suggested races to this session">Save</button>`;
+  } else {
+    bar.innerHTML = '';
+  }
+}
+mapTopBar.addEventListener('click', e => {
+  const mr = e.target.closest('[data-mrace]');
+  if (mr) { selectRace(+mr.dataset.mrace); return; }
+  const ms = e.target.closest('[data-msug]');
+  if (ms) { selectPreviewSug(+ms.dataset.msug); return; }
+  if (e.target.closest('[data-msave]')) {
+    const pick = (sug || []).filter(x => x.on && !sugOverlaps(x));
+    const list = pick.length ? pick : (sug || []).slice(0, 1);
+    if (!list.length) return;
+    const carry = meta.marks.length ? meta.marks : [];
+    const carryL = (meta.lines || []).length ? meta.lines : [];
+    const added = list.map((x, idx) => ({ name: 'Race ' + (idx + 1), start: x.start, end: x.end, marks: copyMarks(carry), lines: copyLines(carryL) }));
+    races.push(...added); races.sort((a, b) => a.start - b.start);
+    sug = []; sugOpen = false; previewSugIdx = -1;
+    saveRaces(); selectRace(0);
+    toast(`Saved ${added.length} race${added.length > 1 ? 's' : ''}.`);
+    return;
+  }
+  if (e.target.closest('#followPill')) { setFollow(''); }
+});
+
+function updateFollowPill() {
+  const pill = $('#followPill'); if (!pill) return;
+  const b = followId ? boats.find(x => x.id === followId && x.visible) : null;
+  if (!b) { pill.hidden = true; return; }
+  pill.hidden = false;
+  $('#followTxt').textContent = 'Following ' + label(b);
+}
+function setFollow(id) {
+  followId = (id && id !== followId) ? id : '';
+  updateFollowPill();
+  if (followId) {
+    const b = boats.find(x => x.id === followId);
+    if (b && b.marker) {
+      const p = b.marker.getLatLng();
+      if (p) map.panTo(p, { animate: true });
+    }
+    if (analyseOpen) selectAnalyseBoat(followId);
+  }
+  renderLeaderboard();
+  renderTimelineMeta();
+  render();
+}
+// Manual map pan turns follow off so the user never fights the camera
+map.on('dragstart', () => { if (followId) { followId = ''; updateFollowPill(); renderLeaderboard(); renderTimelineMeta(); } });
+
+// Live leaderboard ranking at time T.
+// Method (honest approximation from GPS tracks + course marks/lines):
+// 1. Finished boats (bt >= official finish time) rank first by finish order, gap = "+Xs" behind 1st.
+// 2. Boats currently racing:
+//    - If course marks exist and any boat has mark roundings, progress = marksRounded * 100000 - distToNextMark,
+//      using the boat's next recorded mark rounding (or finish line midpoint on the final leg) as target.
+//    - Otherwise, falls back to cumulative distance sailed along the track from the gun/window start.
+// 3. Before the gun, boats show "Pre-start" ordered by proximity to the start line (or puck order).
+function computeLeaderboard() {
+  const vis = boats.filter(b => b.visible && b.inRace);
+  if (!vis.length) return [];
+  const gun = sfState && sfState.gun;
+  const preStart = !!(gun && T < gun);
+  const marks = activeMarks();
+  const finMid = sfState && sfState.finL ? [(sfState.finL.a.lat + sfState.finL.b.lat) / 2, (sfState.finL.a.lon + sfState.finL.b.lon) / 2] : null;
+  const hasMarks = marks.length > 0 && vis.some(b => (b.tacks || []).some(x => x.kind === 'Mark'));
+  const rows = vis.map(b => {
+    const bt = T - shift(b);
+    if (bt < b.wStart) return { b, state: 'wait', spd: 0, progress: -1e9, rounded: 0, distNext: 1e9 };
+    const c = Math.min(bt, b.wEnd);
+    const i = idxAt(b, c);
+    const spd = steady(b, b.sog, i);
+    const fin = b.sf && b.sf.fin;
+    if (fin && bt >= fin.t) {
+      return { b, state: 'fin', spd, finPos: fin.pos, finBehind: fin.behind, progress: 1e9 - fin.pos, rounded: 999, distNext: 0 };
+    }
+    if (preStart) {
+      const dLine = sfState && sfState.startL ? Math.abs(lineGeom(sfState.startL).at(b.lat[i], b.lon[i]).d) : 0;
+      return { b, state: 'pre', spd, dLine, progress: -dLine, rounded: 0, distNext: dLine };
+    }
+    if (hasMarks) {
+      const startRef = (b.sf && b.sf.start && b.sf.start.t) || gun || b.wStart;
+      const mks = (b.tacks || []).filter(x => x.kind === 'Mark' && x.t >= startRef - 5000);
+      let rounded = 0, nextMk = null, prevMk = null;
+      for (const m of mks) { if (m.t <= bt) { rounded++; prevMk = m; } else if (!nextMk) { nextMk = m; } }
+      let tgt = nextMk ? [nextMk.lat, nextMk.lon] : finMid;
+      if (!tgt && marks.length) { const m = marks[rounded % marks.length]; tgt = [m.lat, m.lon]; }
+      const distNext = tgt ? hav(b.lat[i], b.lon[i], tgt[0], tgt[1]) : 0;
+      const legLen = prevMk && tgt ? hav(prevMk.lat, prevMk.lon, tgt[0], tgt[1]) : 250;
+      return { b, state: 'race', spd, rounded, distNext, legLen, progress: rounded * 100000 - distNext };
+    }
+    const iStart = gun ? Math.max(b.i0, idxAt(b, gun)) : b.i0;
+    const sailed = i > iStart ? hopDistance(b.t, b.lat, b.lon, b.sog, iStart, i) : 0;
+    return { b, state: 'race', spd, rounded: 0, distNext: 0, sailed, progress: sailed };
+  });
+  rows.sort((a, b) => {
+    const o = { fin: 0, race: 1, pre: 2, wait: 3 };
+    if (o[a.state] !== o[b.state]) return o[a.state] - o[b.state];
+    return b.progress - a.progress;
+  });
+  const leader = rows[0];
+  rows.forEach((r, idx) => {
+    r.rank = idx + 1;
+    if (r.state === 'wait') { r.gap = 'Waiting'; r.gapCls = ''; }
+    else if (r.state === 'pre') { r.gap = r.dLine ? Math.round(r.dLine) + 'm to line' : 'Pre-start'; r.gapCls = ''; }
+    else if (r.state === 'fin') { r.gap = r.finPos === 1 ? 'FIN 1st' : '+' + mmss(r.finBehind); r.gapCls = 'fin'; }
+    else if (idx === 0) { r.gap = 'Leader'; r.gapCls = 'lead'; }
+    else if (leader.state === 'fin') { r.gap = 'Racing'; r.gapCls = ''; }
+    else if (hasMarks) {
+      const diffM = leader.rounded === r.rounded
+        ? Math.max(0, r.distNext - leader.distNext)
+        : Math.max(0, r.distNext + (leader.rounded - r.rounded - 1) * 280 + Math.max(0, (leader.legLen || 250) - leader.distNext));
+      const mps = Math.max(r.spd / KN, leader.spd / KN, 1.5);
+      const sec = Math.round(diffM / mps);
+      r.gap = sec >= 2 ? '+' + (sec >= 60 ? mmss(sec) : sec + 's') : '−' + Math.round(diffM) + 'm';
+      r.gapCls = '';
+    } else {
+      const diffM = Math.max(0, (leader.sailed || 0) - (r.sailed || 0));
+      r.gap = '−' + Math.round(diffM) + 'm';
+      r.gapCls = '';
+    }
+  });
+  return rows;
+}
+function renderLeaderboard() {
+  const box = $('#leaderboard'); if (!box) return;
+  const rows = computeLeaderboard();
+  if (!rows.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = rows.map(r => {
+    const fol = followId === r.b.id;
+    return `<button type="button" class="lb-row${r.rank === 1 && r.state !== 'wait' && r.state !== 'pre' ? ' r1' : ''}${fol ? ' following' : ''}${r.state === 'wait' ? ' waiting' : ''}" data-lb="${r.b.id}" style="--c:${r.b.color}" aria-pressed="${fol}">
+      <span class="lb-rank">${r.state === 'wait' ? '–' : r.rank}</span>
+      ${badge(r.b)}
+      <span class="lb-name">${esc(r.b.name)}<span class="lb-fol">◎</span></span>
+      <span class="lb-gap ${r.gapCls}">${esc(r.gap)}</span>
+      <span class="lb-spd">${r.state === 'wait' ? '–' : r.spd.toFixed(1) + '<small>kn</small>'}</span>
+    </button>`;
+  }).join('');
+  // Also update live rank badges on Big Screen boat cards when visible
+  if (document.body.classList.contains('big')) {
+    for (const r of rows) {
+      const el = document.querySelector(`[data-crank="${r.b.id}"]`);
+      if (el) put(el, r.state === 'wait' ? '' : `<b>#${r.rank}</b><small>${esc(r.gap)}</small>`);
+    }
+  }
+}
+$('#leaderboard').addEventListener('click', e => {
+  const row = e.target.closest('[data-lb]'); if (!row) return;
+  setFollow(row.dataset.lb);
+});
+
+// Event-annotated timeline: race segments + ticks for Start gun, Mark roundings, Tacks & Gybes
+function collectTimelineEvents() {
+  const evs = [];
+  if (!boats.length || tMax <= tMin) return evs;
+  const gun = sfState && sfState.gun;
+  if (gun && gun >= tMin && gun <= tMax) {
+    evs.push({ t: gun, kind: 'Gun', label: 'Start gun', boatId: '' });
+  }
+  const vis = boats.filter(b => b.visible && b.inRace);
+  const scopeBoat = (followId && vis.find(b => b.id === followId))
+    || (focusId && vis.find(b => b.id === focusId))
+    || (vis.length === 1 ? vis[0] : null);
+  const srcBoats = scopeBoat ? [scopeBoat] : vis;
+  // When no single boat is followed in a fleet, include all Mark roundings (clustered) + first boat's tacks/gybes so the bar stays legible
+  const tackBoat = scopeBoat || vis[0];
+  for (const b of srcBoats) {
+    for (const tk of (b.tacks || [])) {
+      const tt = tk.t + shift(b);
+      if (tt < tMin || tt > tMax) continue;
+      if (tk.kind === 'Mark') {
+        evs.push({ t: tt, kind: 'Mark', boatId: b.id, lat: tk.lat, lon: tk.lon, label: `${label(b)} · ${tk.markName || 'Mark'}` });
+      } else if (b === tackBoat) {
+        const lossTxt = wind != null && tk.loss != null ? ` (−${tk.loss.toFixed(0)} m)` : '';
+        evs.push({ t: tt, kind: tk.kind, boatId: b.id, lat: tk.lat, lon: tk.lon, label: `${label(b)} · ${KIND_ONE[tk.kind]}${lossTxt}` });
+      }
+    }
+  }
+  evs.sort((a, b) => a.t - b.t);
+  return evs;
+}
+function renderTimelineMeta() {
+  const segBox = $('#tlSegs'), tickBox = $('#tlTicks'), cap = $('#evCap');
+  if (!segBox || !tickBox) return;
+  if (!boats.length || tMax <= tMin) {
+    segBox.innerHTML = ''; tickBox.innerHTML = ''; tlEvents = [];
+    if (cap) cap.textContent = 'Load a session to replay';
+    return;
+  }
+  // Race segments when viewing Whole session
+  const segList = raceIdx < 0 && previewSugIdx < 0 ? (races.length ? races.map((r, i) => ({ ...r, idx: i, saved: true })) : (sug || []).map((s, i) => ({ ...s, name: 'R' + (i + 1), idx: i, saved: false }))) : [];
+  segBox.innerHTML = segList.map(r => {
+    const l = Math.max(0, Math.min(100, (r.start - tMin) / (tMax - tMin) * 100));
+    const w = Math.max(1.5, Math.min(100 - l, (r.end - r.start) / (tMax - tMin) * 100));
+    return `<div class="tl-seg" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%" data-seg-idx="${r.idx}" data-seg-saved="${r.saved ? 1 : 0}" title="${esc(r.name)}"><span>${esc(r.name.replace('Race ', 'R'))}</span></div>`;
+  }).join('');
+
+  tlEvents = collectTimelineEvents();
+  tickBox.innerHTML = tlEvents.map((ev, idx) => {
+    const pct = Math.max(0, Math.min(100, (ev.t - tMin) / (tMax - tMin) * 100));
+    return `<button type="button" class="tl-tick k-${ev.kind}" style="left:${pct.toFixed(3)}%" data-ev="${idx}" title="${esc(ev.label)}" aria-label="${esc(ev.label)}"><i></i></button>`;
+  }).join('');
+
+  const scope = followId ? boats.find(b => b.id === followId) : null;
+  if (!activeEvCap && cap) {
+    cap.innerHTML = scope
+      ? `<b>${esc(label(scope))}</b> · ${tlEvents.length} events (tap a tick or Prev/Next)`
+      : `${tlEvents.length} events · tap a boat to follow or a tick to jump`;
+  }
+  highlightActiveTick();
+}
+function highlightActiveTick() {
+  if (!tlEvents.length) return;
+  let near = -1, best = 4500;
+  for (let i = 0; i < tlEvents.length; i++) {
+    const d = Math.abs(tlEvents[i].t - T);
+    if (d < best) { best = d; near = i; }
+  }
+  document.querySelectorAll('#tlTicks .tl-tick.cur').forEach(el => el.classList.remove('cur'));
+  if (near >= 0) {
+    const el = document.querySelector(`#tlTicks .tl-tick[data-ev="${near}"]`);
+    if (el) el.classList.add('cur');
+    const ev = tlEvents[near];
+    const cap = $('#evCap');
+    if (cap) cap.innerHTML = `<b>${esc(ev.label)}</b> · ${fmtClock(ev.t)}`;
+  }
+}
+function jumpToEvent(ev) {
+  if (!ev) return;
+  T = Math.max(tMin, Math.min(tMax, ev.t));
+  activeEvCap = ev.label;
+  const cap = $('#evCap');
+  if (cap) cap.innerHTML = `<b>${esc(ev.label)}</b> · ${fmtClock(ev.t)}`;
+  if (ev.lat != null && !followId) map.panTo([ev.lat, ev.lon], { animate: true });
+  render();
+}
+function stepEvent(dir) {
+  if (!tlEvents.length) return;
+  const margin = 1500;
+  if (dir > 0) {
+    const next = tlEvents.find(e => e.t > T + margin) || tlEvents[0];
+    jumpToEvent(next);
+  } else {
+    let prev = null;
+    for (let i = tlEvents.length - 1; i >= 0; i--) { if (tlEvents[i].t < T - margin) { prev = tlEvents[i]; break; } }
+    jumpToEvent(prev || tlEvents[tlEvents.length - 1]);
+  }
+}
+$('#tlTicks').addEventListener('click', e => {
+  const btn = e.target.closest('[data-ev]'); if (!btn) return;
+  e.stopPropagation();
+  jumpToEvent(tlEvents[+btn.dataset.ev]);
+});
+$('#tlSegs').addEventListener('click', e => {
+  const seg = e.target.closest('[data-seg-idx]'); if (!seg) return;
+  e.stopPropagation();
+  if (seg.dataset.segSaved === '1') selectRace(+seg.dataset.segIdx);
+  else selectPreviewSug(+seg.dataset.segIdx);
+});
+$('#evPrev').addEventListener('click', () => stepEvent(-1));
+$('#evNext').addEventListener('click', () => stepEvent(1));
+
+// Speed presets (1x, 5x, 10x, 30x) + Auto slow-mo around start gun
+function syncSpeedBtns() {
+  const v = $('#rate').value;
+  document.querySelectorAll('#speedBtns .sp-btn').forEach(b => b.classList.toggle('on', b.dataset.speed === v));
+}
+$('#speedBtns').addEventListener('click', e => {
+  const b = e.target.closest('[data-speed]'); if (!b) return;
+  $('#rate').value = b.dataset.speed;
+  stored('wakeback-rate', b.dataset.speed);
+  syncSpeedBtns();
+});
+syncSpeedBtns();
+autoSlow = stored('wakeback-autoslow') !== '0';
+const syncAutoSlow = () => {
+  const btn = $('#autoSlowBtn'); if (!btn) return;
+  btn.classList.toggle('on', autoSlow);
+  btn.setAttribute('aria-pressed', autoSlow ? 'true' : 'false');
+};
+syncAutoSlow();
+$('#autoSlowBtn').addEventListener('click', () => {
+  autoSlow = !autoSlow;
+  stored('wakeback-autoslow', autoSlow ? '1' : '0');
+  syncAutoSlow();
+  toast(autoSlow ? 'Auto slow-mo on: 1.5× around the start gun' : 'Auto slow-mo off');
+});
+$('#bigMore').addEventListener('click', () => $('#big').click());
+
+// Watch / Analyse bottom sheet: reuses existing analysis DOM nodes without rewriting analysis logic
+const anHomes = {
+  tacks: { el: $('#t-tacks .toolbody'), parent: $('#t-tacks') },
+  sf:    { el: $('#sfBox'),             parent: $('#courseBox') },
+  gun:   { el: $('#gunRow'),            parent: $('#courseBox') },
+  wind:  { el: $('#t-wind .toolbody'),  parent: $('#t-wind') },
+  chart: { el: $('#chart'),             parent: $('#chartHome') },
+};
+function selectAnalyseBoat(id) {
+  if (!id || !boats.some(b => b.id === id)) id = boats[0] ? boats[0].id : '';
+  if (id) { focusId = id; fadeOthers = false; updateShowAll(); renderTacks(); }
+  renderAnalyseBoats();
+  updateAnalyseLive();
+}
+function renderAnalyseBoats() {
+  const box = $('#anBoats'); if (!box) return;
+  const cur = focusId || followId || (boats[0] && boats[0].id) || '';
+  box.innerHTML = boats.filter(b => b.inRace).map(b =>
+    `<button type="button" class="chip${b.id === cur ? ' on' : ''}" data-anboat="${b.id}">${badge(b)}${esc(b.name)}</button>`
+  ).join('');
+}
+function updateAnalyseLive() {
+  if (!analyseOpen) return;
+  const b = boats.find(x => x.id === (focusId || followId)) || boats.find(x => x.visible && x.inRace);
+  const kpi = $('#anKpis');
+  if (kpi && b) {
+    const c = Math.min(Math.max(T - shift(b), b.wStart), b.wEnd);
+    const i = idxAt(b, c);
+    const item = (val, lbl) => `<div class="an-kpi"><div class="v">${val}</div><div class="l">${lbl}</div></div>`;
+    kpi.innerHTML =
+      item(steady(b, b.sog, i).toFixed(1) + '<small>kn</small>', 'Speed')
+      + item(b.vmg ? steady(b, b.vmg, i).toFixed(1) + '<small>kn</small>' : '–', 'VMG')
+      + item(b.twa ? Math.abs(steady(b, b.twa, i)).toFixed(0) + '°' : '–', 'Wind angle')
+      + item(b.hasHeel ? Math.abs(steady(b, b.heel, i)).toFixed(0) + '°' : '–', 'Heel')
+      + item(b.stats.loss != null ? b.stats.loss.toFixed(0) + '<small>m</small>' : '–', 'Avg tack loss')
+      + item(b.stats.dist.toFixed(2) + '<small>nm</small>', 'Distance');
+  }
+  const stHost = $('#anStatsHost');
+  if (stHost && analyseTab === 'stats') {
+    const rows = boats.filter(x => x.inRace);
+    stHost.innerHTML = rows.length ? `<table class="an-stats-tbl"><tr><th>Boat</th><th>Avg</th><th>Max</th><th>Dist</th><th>Tacks</th><th>Loss</th></tr>`
+      + rows.map(x => `<tr><td>${badge(x)} ${esc(x.name)}</td><td class="num">${x.stats.avg.toFixed(1)}</td><td class="num">${x.stats.max.toFixed(1)}</td><td class="num">${x.stats.dist.toFixed(2)}</td><td class="num">${x.stats.tacks}</td><td class="num">${x.stats.loss != null ? x.stats.loss.toFixed(0) + 'm' : '–'}</td></tr>`).join('')
+      + '</table>' : '<div class="empty">No boats in this race.</div>';
+  }
+  const sfEmpty = $('#anSfEmpty');
+  if (sfEmpty) sfEmpty.hidden = !!(anHomes.sf.el && !anHomes.sf.el.hidden);
+}
+function setAnalyseTab(tab) {
+  analyseTab = tab;
+  document.querySelectorAll('#anTabs button').forEach(b => b.classList.toggle('on', b.dataset.antab === tab));
+  document.querySelectorAll('#anBody .an-pane').forEach(p => p.classList.toggle('on', p.dataset.anpane === tab));
+  if (tab === 'wind') setTimeout(() => drawChartBase(), 40);
+  updateAnalyseLive();
+}
+function openAnalyse(tab) {
+  if (!boats.length) return;
+  analyseOpen = true;
+  $('#panel').classList.remove('open');
+  if (anHomes.tacks.el) $('#anTacksHost').appendChild(anHomes.tacks.el);
+  if (anHomes.gun.el)   $('#anGunHost').appendChild(anHomes.gun.el);
+  if (anHomes.sf.el)    $('#anSfHost').appendChild(anHomes.sf.el);
+  if (anHomes.wind.el)  $('#anWindHost').appendChild(anHomes.wind.el);
+  if (anHomes.chart.el) $('#anChartHost').appendChild(anHomes.chart.el);
+  $('#analyseBackdrop').hidden = false;
+  requestAnimationFrame(() => {
+    $('#analyseBackdrop').classList.add('open');
+    $('#analyseSheet').classList.add('open');
+    $('#analyseSheet').setAttribute('aria-hidden', 'false');
+    $('#analyseBtn').classList.add('on');
+    $('#analyseBtn').setAttribute('aria-expanded', 'true');
+  });
+  selectAnalyseBoat(followId || focusId || (boats[0] && boats[0].id));
+  setAnalyseTab(tab || analyseTab || 'tacks');
+}
+function closeAnalyse() {
+  if (!analyseOpen) return;
+  analyseOpen = false;
+  $('#analyseSheet').classList.remove('open');
+  $('#analyseSheet').setAttribute('aria-hidden', 'true');
+  $('#analyseBackdrop').classList.remove('open');
+  $('#analyseBtn').classList.remove('on');
+  $('#analyseBtn').setAttribute('aria-expanded', 'false');
+  setTimeout(() => { if (!analyseOpen) $('#analyseBackdrop').hidden = true; }, 220);
+  // Return reparented DOM nodes to their original homes
+  if (anHomes.tacks.el) anHomes.tacks.parent.appendChild(anHomes.tacks.el);
+  if (anHomes.gun.el)   anHomes.gun.parent.appendChild(anHomes.gun.el);
+  if (anHomes.sf.el)    anHomes.sf.parent.appendChild(anHomes.sf.el);
+  if (anHomes.wind.el)  anHomes.wind.parent.appendChild(anHomes.wind.el);
+  if (anHomes.chart.el) anHomes.chart.parent.appendChild(anHomes.chart.el);
+  setTimeout(() => drawChartBase(), 40);
+}
+$('#analyseBtn').addEventListener('click', () => analyseOpen ? closeAnalyse() : openAnalyse());
+$('#anClose').addEventListener('click', closeAnalyse);
+$('#analyseBackdrop').addEventListener('click', closeAnalyse);
+$('#anTabs').addEventListener('click', e => { const b = e.target.closest('[data-antab]'); if (b) setAnalyseTab(b.dataset.antab); });
+$('#anBoats').addEventListener('click', e => { const b = e.target.closest('[data-anboat]'); if (b) selectAnalyseBoat(b.dataset.anboat); });
+// On phone, tapping a tack inside the Analyse sheet jumps there and closes the sheet so you immediately see it on the map
+$('#tackList').addEventListener('click', e => {
+  if (analyseOpen && window.innerWidth <= 760 && !e.target.closest('.tkfix') && e.target.closest('[data-seek]')) {
+    setTimeout(closeAnalyse, 60);
+  }
+});
+// Swipe-down gesture on the Analyse sheet grab bar
+{
+  const grab = $('#anGrab'), sh = $('#analyseSheet');
+  let sy = 0, dy = 0, drag = false;
+  grab.addEventListener('pointerdown', e => { drag = true; sy = e.clientY; dy = 0; grab.setPointerCapture(e.pointerId); sh.style.transition = 'none'; });
+  grab.addEventListener('pointermove', e => { if (!drag) return; dy = Math.max(0, e.clientY - sy); sh.style.transform = `translateY(${dy}px)`; });
+  const end = () => { if (!drag) return; drag = false; sh.style.transition = ''; sh.style.transform = ''; if (dy > 80) closeAnalyse(); };
+  grab.addEventListener('pointerup', end);
+  grab.addEventListener('pointercancel', end);
+}
+// Extra keyboard shortcuts: Escape closes Analyse sheet; [ and ] step prev/next event
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && analyseOpen) { closeAnalyse(); return; }
+  const t = e.target;
+  if (t.isContentEditable || t.matches('select, textarea, input:not([type=range]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])')) return;
+  if (e.key === '[' && boats.length) { e.preventDefault(); stepEvent(-1); }
+  if (e.key === ']' && boats.length) { e.preventDefault(); stepEvent(1); }
+});
+// Support ?autodemo=1 so a standalone viewer URL can open straight into the demo ready to watch
+if (new URLSearchParams(location.search).has('autodemo')) {
+  setTimeout(() => { if (!boats.length) $('#demo').click(); }, 100);
+}
+
 renderList(); renderChips(); renderRaces(); renderMarks(); recomputeTimeline(); render(); dockInit();
 autoView();
 })();
