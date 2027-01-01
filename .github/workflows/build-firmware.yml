@@ -1,6 +1,6 @@
 # Builds the puck firmware in the cloud and publishes it as a release.
 # Runs on every push that touches firmware/puck, or by hand: Actions tab -> Build puck firmware -> Run workflow.
-#   puck.bin       the firmware on its own: for the puck's setup page (Firmware -> Update) and for the dock to push
+#   puck.bin       the firmware on its own: the app fetches it from the release and pushes it to the puck over Bluetooth
 #   puck-full.bin  everything (bootloader + partitions + firmware) to flash a brand-new XIAO at address 0x0
 name: Build puck firmware
 
@@ -74,7 +74,7 @@ jobs:
             firmware/puck/puck-full.bin
             firmware/puck/firmware.json
 
-      # only main makes a release the docks and pucks will pick up; branch pushes and hand-run builds stay as artifacts
+      # only main makes a release the app will offer to pucks; branch pushes and hand-run builds stay as artifacts
       - name: Release
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2

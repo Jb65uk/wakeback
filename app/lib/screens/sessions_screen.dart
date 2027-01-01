@@ -109,7 +109,7 @@ class _SyncCloud extends StatelessWidget {
       builder: (context, _) {
         if (app.demoMode) return const SizedBox.shrink();
         final (IconData icon, Color color, String tip) = !app.signedIn
-            ? (Icons.cloud_outlined, t.colorScheme.onSurfaceVariant, 'Sync with a dock or server')
+            ? (Icons.cloud_outlined, t.colorScheme.onSurfaceVariant, 'Sync with your server')
             : switch (app.syncStatus.value) {
                 'ok' => (Icons.cloud_done_outlined, Colors.greenAccent, 'Synced'),
                 'attention' => (Icons.cloud_sync_outlined, t.colorScheme.primary, 'A course differs: tap to settle it'),

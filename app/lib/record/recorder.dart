@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_state.dart';
@@ -145,8 +146,20 @@ class Recorder extends ChangeNotifier {
 
   // ------------------------------------------------------------------ controls
 
+  /// Android 13 and later hide the "WakeBack is recording" notification unless the sailor has allowed
+  /// notifications. Ask once, before the first recording starts. Never blocks: if it's denied, or the
+  /// question can't be asked, recording carries on (only the notification stays hidden).
+  Future<void> _askNotifications() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final status = await Permission.notification.status;
+      if (status.isDenied) await Permission.notification.request();
+    } catch (_) {}
+  }
+
   Future<bool> start() async {
     if (active) return true;
+    await _askNotifications();
     log = TrackLog(maxAcc: app.recordMaxAcc.toDouble());
     recovered = false;
     lastSaved = null;
