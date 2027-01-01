@@ -574,7 +574,7 @@ function sessionWind() {
 }
 
 // ---------- map ----------
-const map = L.map('map', { zoomControl: true }).setView([53.6503, -3.0102], 15);
+const map = L.map('map', { zoomControl: true }).setView([53.65827, -3.001976], 15);
 const renderer = L.canvas({ padding: 0.5 });
 // inside the phone app the tiles come through the phone's own dock, which keeps a copy (offline maps, Setup)
 const inApp = !!window.WakeBackApp && /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
@@ -2702,27 +2702,27 @@ document.addEventListener('keydown', e => {
   if (e.key === 'f' || e.key === 'F') $('#fs').click();
 });
 
-// ---------- demo: three Solos on Marine Lake (approximate) ----------
+// ---------- demo: three Solos on the main, northern part of Marine Lake ----------
 function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 function simBoat(name, baseKn, seed, startOffset, heelUp, puck) {
-  const R = rng(seed), C = [53.6503, -3.0102], WIND = 25;
+  const R = rng(seed), C = [53.65827, -3.001976], WIND = 32;
   const u = [Math.sin(rad(WIND)), Math.cos(rad(WIND))], v = [Math.cos(rad(WIND)), -Math.sin(rad(WIND))];
   const mk = (a, c) => [u[0]*a + v[0]*c, u[1]*a + v[1]*c];
-  const marks = [mk(380, 10), mk(-360, 45), mk(-120, -45)];
-  let x = marks[2][0] + startOffset, y = marks[2][1] - 15, side = 1, tackT = -99, mi = 0, laps = 0, dside = 1;
+  const marks = [mk(180, 0), mk(-180, 32), mk(-60, -28)];
+  let x = marks[2][0] - u[0]*10 + v[0]*startOffset, y = marks[2][1] - u[1]*10 + v[1]*startOffset, side = 1, tackT = -99, mi = 0, laps = 0, dside = 1;
   const dt = 0.5, t0 = Date.parse('2026-09-20T10:30:00Z'), pts = [];
   for (let s = 0; s < 3 * 3600 && laps < 3; s += dt) {
     const tx = marks[mi][0] - x, ty = marks[mi][1] - y, d = Math.hypot(tx, ty);
-    if (d < 12) { mi = (mi + 1) % 3; if (mi === 0) laps++; continue; }
+    if (d < 10) { mi = (mi + 1) % 3; if (mi === 0) laps++; continue; }
     const want = (Math.atan2(tx, ty) * 180 / Math.PI + 360) % 360;
     let diff = ((want - WIND + 540) % 360) - 180, hdg, k, heel, pitch;
     if (Math.abs(diff) < 42) {
       const lat = x * v[0] + y * v[1];
-      if (lat * side > 60) { side = -side; tackT = s; }
+      if (lat * side > 38) { side = -side; tackT = s; }
       hdg = WIND + side * 42; k = 0.82; heel = side * heelUp; pitch = -1;
     } else if (Math.abs(diff) > 140) {
       const lat = x * v[0] + y * v[1] - (marks[mi][0] * v[0] + marks[mi][1] * v[1]);
-      if (lat * dside > 35) { dside = -dside; tackT = s; }
+      if (lat * dside > 24) { dside = -dside; tackT = s; }
       hdg = WIND + 180 - dside * 22; k = 0.95; heel = -dside * heelUp * 0.25; pitch = 3;
     } else { hdg = want; k = 1.15; heel = Math.sign(diff) * heelUp * 0.7; pitch = 0.5; }
     const since = s - tackT; if (since < 8) { k *= 0.55 + 0.45 * since / 8; heel *= since / 8; }
@@ -2737,26 +2737,26 @@ function simBoat(name, baseKn, seed, startOffset, heelUp, puck) {
 }
 function demoMarks() {
   // same course the demo boats sail (clockwise, so every mark is left to starboard)
-  const C = [53.6503, -3.0102], WIND = 25, u = [Math.sin(rad(WIND)), Math.cos(rad(WIND))], v = [Math.cos(rad(WIND)), -Math.sin(rad(WIND))];
+  const C = [53.65827, -3.001976], WIND = 32, u = [Math.sin(rad(WIND)), Math.cos(rad(WIND))], v = [Math.cos(rad(WIND)), -Math.sin(rad(WIND))];
   const mk = (a, c) => [u[0]*a + v[0]*c, u[1]*a + v[1]*c];
-  return [['Windward', mk(380, 10)], ['Leeward', mk(-360, 45)], ['Mark 3', mk(-120, -45)]].map(([name, [x, y]]) =>
+  return [['Windward', mk(180, 0)], ['Leeward', mk(-180, 32)], ['Mark 3', mk(-60, -28)]].map(([name, [x, y]]) =>
     ({ id: newId(), name, lat: C[0] + y / 111320, lon: C[1] + x / (111320 * Math.cos(rad(C[0]))), side: 'stbd' }));
 }
 function demoLines() {
   // start line just upwind of where the demo boats set off; finish line just below Mark 3
-  const C = [53.6503, -3.0102], WIND = 25, u = [Math.sin(rad(WIND)), Math.cos(rad(WIND))], v = [Math.cos(rad(WIND)), -Math.sin(rad(WIND))];
-  const m3 = [u[0]*-120 + v[0]*-45, u[1]*-120 + v[1]*-45];
+  const C = [53.65827, -3.001976], WIND = 32, u = [Math.sin(rad(WIND)), Math.cos(rad(WIND))], v = [Math.cos(rad(WIND)), -Math.sin(rad(WIND))];
+  const m3 = [u[0]*-60 + v[0]*-28, u[1]*-60 + v[1]*-28];
   const ll = ([x, y]) => ({ lat: C[0] + y / 111320, lon: C[1] + x / (111320 * Math.cos(rad(C[0]))) });
-  const sc = [m3[0] + u[0]*6, m3[1] - 15 + u[1]*6], fc = [m3[0] - u[0]*18, m3[1] - u[1]*18];
+  const sc = [m3[0] - u[0]*4, m3[1] - u[1]*4], fc = [m3[0] - u[0]*18, m3[1] - u[1]*18];
   return [
-    { id: newId(), kind: 'start', a: ll([sc[0] + v[0]*35, sc[1] + v[1]*35]), b: ll([sc[0] - v[0]*35, sc[1] - v[1]*35]) },
-    { id: newId(), kind: 'finish', a: ll([fc[0] + v[0]*30, fc[1] + v[1]*30]), b: ll([fc[0] - v[0]*30, fc[1] - v[1]*30]) },
+    { id: newId(), kind: 'start', a: ll([sc[0] + v[0]*30, sc[1] + v[1]*30]), b: ll([sc[0] - v[0]*30, sc[1] - v[1]*30]) },
+    { id: newId(), kind: 'finish', a: ll([fc[0] + v[0]*25, fc[1] + v[1]*25]), b: ll([fc[0] - v[0]*25, fc[1] - v[1]*25]) },
   ];
 }
 $('#demo').addEventListener('click', async () => {
   $('#clear').click();
   await addBoats([simBoat('James 5154', 4.6, 11, 0, 12, 'puck1'), simBoat('Dave', 4.4, 23, 8, 5, 'puck2'), simBoat('Mike', 4.2, 37, -8, 24, 'puck3')]);
-  if (wind == null) { setWind(25, 'typed'); windCtl.update(); }   // the wind the demo boats are sailing in
+  if (wind == null) { setWind(32, 'typed'); windCtl.update(); }   // the wind the demo boats are sailing in
   meta.marks = demoMarks(); meta.lines = demoLines(); saveMeta(); recomputeAll(); renderMarks(); renderWx();
   toast('Demo loaded: three Solos, three laps. Press Play; Boat cards shows each boat\'s numbers.');
 });

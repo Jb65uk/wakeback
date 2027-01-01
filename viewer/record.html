@@ -171,7 +171,7 @@ const timeTxt = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', 
 let map = null, line = null, dot = null, segLines = [];
 const hasLeaflet = typeof L !== 'undefined';
 if (hasLeaflet) {
-  map = L.map('map', { zoomControl: false, attributionControl: true }).setView([53.65, -3.02], 13);
+  map = L.map('map', { zoomControl: false, attributionControl: true }).setView([53.65827, -3.001976], 13);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
   dot = L.circleMarker([0, 0], { radius: 8, color: '#13293A', weight: 3, fillColor: '#FFC72C', fillOpacity: 1 });
   map.on('dragstart', () => setFollow(false));

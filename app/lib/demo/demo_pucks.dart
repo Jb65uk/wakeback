@@ -11,7 +11,7 @@ import 'fake_race.dart';
 
 /// Top-level so it can run on a background isolate via compute().
 String _genSession(List<int> a) =>
-    toPuckCsv(simBoat(4.5, a[0], 0, 12, wind: 260, t0: DateTime.fromMillisecondsSinceEpoch(a[1], isUtc: true), laps: 1));
+    toPuckCsv(simBoat(4.5, a[0], 0, 12, wind: 212, t0: DateTime.fromMillisecondsSinceEpoch(a[1], isUtc: true), laps: 1));
 
 class _Puck {
   double pct;

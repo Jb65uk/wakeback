@@ -296,7 +296,7 @@ def first_fix(path):
 # ---------- venues ----------
 # Where people sail. A track is filed under the nearest venue within its radius; somewhere new gets an
 # automatic venue ("New venue near 53.65, -3.01") that you name once.
-DEFAULT_VENUES = [{'id': 'southport-sc', 'name': 'Southport SC (Marine Lake)', 'lat': 53.6503, 'lon': -3.0102, 'radius_m': 1500, 'auto': False}]
+DEFAULT_VENUES = [{'id': 'southport-sc', 'name': 'Southport SC (Marine Lake)', 'lat': 53.65827, 'lon': -3.001976, 'radius_m': 1500, 'auto': False}]
 
 
 def load_venues():
