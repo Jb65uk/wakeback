@@ -33,7 +33,7 @@ With a meter on continuity, nothing connected yet:
 - OUT+ (VSYS) to GND: **not** connected
 - IN− (Qi GND) to GND: **not** connected. They're deliberately separate, because the TP4056 protection circuit sits between them.
 
-Then fit the modules one at a time in the same order as the breadboard stages in `BUILD.md`, running the bench test after each.
+Then fit the modules one at a time in the same order as the breadboard stages in `BUILD.md`, checking it with the puck firmware after each (BUILD.md).
 
 ## Design notes
 

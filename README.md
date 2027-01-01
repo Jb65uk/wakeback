@@ -11,6 +11,7 @@ wakeback/
 ├── viewer/record.html    record a sail with the phone's own GPS in the browser (/record)
 ├── app/                  Android phone/tablet app: your pucks over Bluetooth, your sails, this same viewer (see app/README.md)
 ├── docs/ROADMAP.md       where this is heading: your own sailing, friends, events
+├── PRIVACY.md            what the server keeps about you, who sees it, and how to export or delete it
 ├── server/app.py         the server (Flask): sessions, uploads, venues
 ├── server/accounts.py    accounts, friends, sharing, puck keys, admin (SQLite)
 ├── server/stats.py       per-track numbers, your totals and the league
@@ -31,10 +32,10 @@ wakeback/
 1. Open this folder in VS Code. Install the recommended extensions when prompted.
 2. `Terminal > Run Task > Install requirements` (or `pip install -r server/requirements.txt`).
 3. `Run Task > Generate fake data`: `data/sessions` isn't in git, this makes the two demo days.
-4. Press F5 with **Run dock server** selected (the name is from the days of the club dock; it's the server), then open http://localhost:5000.
+4. Press F5 with **Run server** selected, then open http://localhost:5000.
 5. The panel shows two demo sessions from the fake data: click **Sun 20 Sep, Southport SC** to load Sunday (three pucks plus Steve's phone, two races back to back in one log), press **Play**, then **B** for the big-screen projector view.
 6. The course is already laid for the demo day (three marks, left to starboard). Under Races, WakeBack offers the likely races it found in the tracks: tick them and press **Add selected** (or press **Suggest races** to look again). Pick **Race 1**, then **Estimate** next to Wind. Tap **Tacks & gybes** under a boat, then filter to Tacks or Gybes, sort Worst first, and tap any one to jump the replay there.
-7. `Run Task > Fake puck upload` to watch a session appear in the list, uploaded the way the app's sync sends one.
+7. `Run Task > Upload a puck track (training session)` to watch a session appear in the list, uploaded the way the app's sync sends one.
 
 Checks: `python tools/test_server.py` and `node tools/test_race_suggest.mjs`.
 
@@ -94,9 +95,9 @@ to the app; in a browser it behaves exactly as before.
 - Puck numbers are fixed IDs (P3 is always P3, always the same colour); who sailed each puck is set per session, since pucks get handed out differently each time. Names you've used before pop up as suggestions
 - Download all loaded tracks as one GPX to share
 
-## Puck log format (what the firmware writes)
+## Puck log format (what the server and viewer read)
 
-CSV, 10 Hz, one file per session, filename `puck<N>_<HHMMSS>.csv`:
+The puck stores its tracks in its own compact binary form (`.wbt`, about 12 bytes a point; see `firmware/puck/src/track.h`). The app pulls those over Bluetooth and turns them into this CSV before saving or syncing them, one file per track, named `puck<N>_<HHMMSS>.csv`:
 
 ```
 t_ms,lat,lon,sog_kn,hdg,heel,pitch
@@ -170,6 +171,10 @@ Without `WAKEBACK_ADMIN` (a laptop demo, or the app's own copy on the phone) the
 ## Without Docker (a Pi or a PC for the club-house projector)
 
 Same server: run it with gunicorn as the Dockerfile does (`gunicorn --workers 1 --threads 8 --bind 0.0.0.0:5000 --chdir server app:app`), never `python server/app.py` with `WAKEBACK_DEBUG=1` on a machine other people can reach, and point a browser in kiosk mode at it for the projector. It is only ever a viewer and a store: pucks don't join it, and tracks arrive from the app's sync (or **Add tracks** in the viewer).
+
+## Privacy
+
+What the server keeps about you, who can see it, and how to export or delete it: [PRIVACY.md](PRIVACY.md).
 
 ## Later list
 

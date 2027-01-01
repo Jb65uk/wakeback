@@ -3,6 +3,10 @@
 Everyone records their own sailing, looks back at it, and shares it with friends or an event.
 The club base station (dock + projector) is one more way of recording, for training days with lots of people.
 
+> **Since 26 Oct 2026: Bluetooth only.** A puck talks only to its owner's phone, over Bluetooth, and the phone syncs
+> to the server. There is no club dock, no dock Pi and no WiFi in a puck. The sketch below and the dated entries
+> further down are kept as history; where they describe the WiFi dock, they are marked superseded.
+
 ```
 own puck ─► own phone (the app is a pocket dock) ─┐
                                                    ├─► WakeBack server (app.py, at home behind Cloudflare)
@@ -48,6 +52,8 @@ phone over Bluetooth, and the phone syncs to the server. See the 26 Oct section.
    Create an event, share a link/code, everyone adds their track; the server spots other WakeBack sailors at
    the same venue and time and offers to ask them; a feed of your and your friends' sailing.
 4. **Puck setup from the app** (with the firmware) — firmware side ✅ (24 Oct, `firmware/puck`); app + server TO DO
+   > **Done over Bluetooth (26 Oct):** the app sets a puck up over Bluetooth (stage 4 in the app came with 0.18.0), and the
+   > server issues the puck keys. The "TO DO" above is out of date.
    > **Superseded 26 Oct (see "Bluetooth only" below):** the WiFi parts of this stage — the puck's own
    > `wakeback-puck-N` WiFi and setup page, the dock/hotspot name and password, uploading over WiFi, `X-Puck-Key` on
    > check-ins and uploads — were never the shipped design and are gone. Set-up is over Bluetooth from the app; the
@@ -81,6 +87,8 @@ phone over Bluetooth, and the phone syncs to the server. See the 26 Oct section.
    - Report all of it (orientation, twist, level, mag status) in the check-in so the app can show "puck 3 is
      under the thwart, calibrated" or warn when it isn't.
 5. **Firmware from the dashboard → app → puck** — puck side ✅; server + app TO DO
+   > **Done over Bluetooth (26 Oct):** the app fetches the `puck-N` release from GitHub and pushes it to the puck over
+   > Bluetooth. The "TO DO" above is out of date.
    > **Superseded 26 Oct:** the puck no longer asks a dock for `/api/firmware/latest` over WiFi, and nothing is
    > relayed by a pocket dock or pushed "on the hotspot". The app fetches the `puck-N` release from GitHub and pushes
    > it over Bluetooth from the puck's screen; a new image is kept only once the app has authenticated with it (or it
@@ -103,7 +111,14 @@ phone over Bluetooth, and the phone syncs to the server. See the 26 Oct section.
    Authenticator-app codes, no SMS/email service; optional for sailors, on for the admin; admin can turn it
    off for someone who's lost their phone (from /admin, like a password reset).
 
-8. **GDPR / keeping personal data tight** — TO DO
+8. **GDPR / keeping personal data tight** — started: privacy note added (1 Jan 2027); still to do: the rest below
+   [PRIVACY.md](../PRIVACY.md) now describes what the server stores (account email and password hash, sign-ins,
+   friends, puck keys, the audit log, GPS tracks, owner and crew names), where (the self-hosted NAS: SQLite and
+   files), who can see what, and how to export or delete an account. Still to do: show the note in the app and on
+   the server; check that emails only reach people who should see them (the friends list includes emails on
+   requests not yet accepted); encrypt backups and keep a copy off the NAS; keep the data folder off any shared
+   NAS share; decide how long the audit log is kept (nothing deletes old entries, and it keeps emails after an
+   account is deleted).
    The server holds names, emails, password hashes and GPS tracks (which are personal data too: where
    someone was, when). To do: a short privacy note in the app and on the server (what's kept, why, who sees
    it); emails never leave the server (already: the API only sends names) and never appear in the viewer,
@@ -245,4 +260,5 @@ them. In plain English:
   said WiFi.
 - **Still open:** asking for Android's notification permission before the first recording (13 and later hide the
   "WakeBack is recording" notification without it; the recording itself carries on) needs a permissions plugin the
-  app doesn't have yet.
+  app doesn't have yet. **Done 1 Jan 2027:** the app now asks, using `permission_handler`; recording carries on if
+  it's refused.

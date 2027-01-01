@@ -100,7 +100,7 @@ input:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset
 <header>
   <h1>WakeBack <span>build guide</span></h1>
   <p class="lede">Building the first puck on the carrier board, from ordering the PCB to a real track on the viewer. No electronics knowledge needed beyond being able to solder. Do the steps in order: each one ends with a test, so if something's wrong you know exactly which bit.</p>
-  <div class="warn"><b>This is the first build.</b> The board and the test firmware have been checked on the computer but not yet built for real. Treat puck one as the prototype, and expect to find a thing or two to change.</div>
+  <div class="warn"><b>This is the first build.</b> The board and the puck firmware have been checked on the computer but not yet built for real. Treat puck one as the prototype, and expect to find a thing or two to change.</div>
 </header>
 
 <section id="overview">
@@ -205,11 +205,11 @@ input:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset
 
 <section id="software">
   <div class="stephead"><h2>Set up the computer</h2><label class="donebox"><input type="checkbox" data-done="software"> Done</label></div>
-  <p>You'll use this to put the test program on the XIAO and to see what it reports.</p>
+  <p>You'll use this to put the puck firmware on the XIAO and to see what it reports.</p>
   <ol class="do">
     <li>Install <b>VS Code</b> from <a href="https://code.visualstudio.com">code.visualstudio.com</a>.</li>
     <li>In VS Code, click the Extensions icon on the left (four squares), search <b>PlatformIO IDE</b>, and install it. It takes a few minutes and may ask to restart.</li>
-    <li>Unzip <span class="pin">wakeback.zip</span> somewhere, then <b>File → Open Folder…</b> and pick <span class="pin">wakeback/firmware/bench_test</span> (that folder, not the whole project).</li>
+    <li>Unzip <span class="pin">wakeback.zip</span> somewhere, then <b>File → Open Folder…</b> and pick <span class="pin">wakeback/firmware/puck</span> (that folder, not the whole project).</li>
     <li>Wait until the blue bar at the bottom shows a ✓ tick and a → arrow. That means it's ready.</li>
   </ol>
   <p>You'll use three buttons on that blue bar:</p>
@@ -218,7 +218,7 @@ input:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset
     <li><b>→ Upload</b> puts it on the XIAO.</li>
     <li><b>Plug icon: Serial Monitor</b> shows what the XIAO is saying. Type commands at the bottom and press <kbd>Enter</kbd>.</li>
   </ul>
-  <div class="check"><b>Check:</b> click ✓ Build now, before any hardware arrives. The first time it downloads its tools (several minutes). It should end with <code>SUCCESS</code>. If it shows an error instead, send it to me: the test program hasn't been built on a real machine yet, and a small fix may be needed.</div>
+  <div class="check"><b>Check:</b> click ✓ Build now, before any hardware arrives. The first time it downloads its tools (several minutes). It should end with <code>SUCCESS</code>. If it shows an error instead, send it to me: a small fix may be needed.</div>
 </section>
 
 <section id="s1">
@@ -265,10 +265,11 @@ input:focus-visible,a:focus-visible{outline:2px solid var(--gold);outline-offset
     <li>In VS Code click <b>→ Upload</b>. Wait for <code>SUCCESS</code>.</li>
     <li>Click the <b>plug icon</b> to open the Serial Monitor. Press the XIAO's tiny <b>R</b> (reset) button to see it start.</li>
   </ol>
-  <pre>WakeBack bench test starting…
-GPS:     NOT FOUND. Check VCC/GND, and that GPS TX goes to D7 and GPS RX to D6.
-IMU:     NOT FOUND. Check VIN/GND, SDA to D4, SCL to D5.
-Storage: ok, 5.9 MB free</pre>
+  <pre>WakeBack puck 1, firmware 1.0.46
+GPS: NOT FOUND. Check VCC/GND, and that GPS TX goes to D7 and GPS RX to D6.
+IMU: NOT FOUND. Check VIN/GND, SDA to D4, SCL to D5.
+Storage: ok, 4.4 MB free, 0 track(s)</pre>
+  <p>The start-up report comes from typing <kbd>i</kbd> <kbd>Enter</kbd> in the monitor. The puck firmware has no WiFi: set-up, tracks and updates all go over Bluetooth to the WakeBack app.</p>
   <div class="check"><b>Check:</b> you see something like the above. GPS and IMU not found is right: they aren't fitted yet. The LED on the board blinks slowly.</div>
   <p><b>Upload fails?</b> Unplug the USB, hold the XIAO's <b>B</b> (boot) button, plug back in, let go, and upload again. You only need to do this the first time.</p>
 </section>
@@ -308,10 +309,11 @@ Storage: ok, 5.9 MB free</pre>
   <div class="diagram" aria-label="Heel sensor wiring: VIN to 3V3, GND to GND, SDA to SDA, SCL to SCL, INT to INT">{{IMU}}</div>
   <ol class="do">
     <li>Press <b>R</b>. It should say <code>IMU: found</code>.</li>
-    <li>Put the board flat on the table and type <kbd>z</kbd> <kbd>Enter</kbd>. Heel and pitch now read about 0.</li>
+    <li>Put the board flat on the table, open the puck in the WakeBack app (<b>You → Pucks</b>, tap it) and tap <b>Boat is level</b>. Heel and pitch now read about 0.</li>
     <li>Tip the board the way the boat heels <b>to starboard</b>. Heel should go <b>positive</b>.
-      <ul class="plain"><li>If tipping sideways changes <em>pitch</em> instead, type <kbd>a</kbd>, lay it flat, and <kbd>z</kbd> again.</li><li>If heel goes negative, type <kbd>f</kbd>.</li></ul>
+      <ul class="plain"><li>If heel goes negative, tap <b>Advanced → Heel reads backwards</b> on the puck's screen in the app.</li></ul>
     </li>
+    <li>Which way up it sits (on deck or under the thwart) and the twist from the bow are learnt by themselves once it's on the boat.</li>
   </ol>
   <div class="check"><b>Check:</b> flat reads 0, tipped to starboard reads plus, tipped nose-up gives plus pitch. The puck remembers these settings.</div>
 </section>
@@ -382,15 +384,12 @@ Storage: ok, 5.9 MB free</pre>
 <section id="s9">
   <div class="stephead"><span class="stepnum">9</span><h2>First track</h2><label class="donebox"><input type="checkbox" data-done="s9"> Done</label></div>
   <ol class="do">
-    <li>In the monitor type <kbd>p1</kbd> <kbd>Enter</kbd> (this is puck 1), then <kbd>r</kbd> <kbd>Enter</kbd> to start recording (or just tap the button).</li>
+    <li>In the monitor type <kbd>r</kbd> <kbd>Enter</kbd> to start recording (or just tap the button). The puck number is set from the app when you set the puck up.</li>
     <li>Unplug the USB. The LEDs double-blink while it records.</li>
-    <li>Put it in a food box with the GPS facing up, and go for a walk, a bike ride, or better, a sail. It records whenever it has a fix, up to about 3 hours.</li>
-    <li>Back home, plug in and <b>close the Serial Monitor</b> (only one program can talk to it at once).</li>
-    <li>In VS Code open a terminal (<b>Terminal → New Terminal</b>) in the <span class="pin">wakeback</span> folder and run:</li>
+    <li>Put it in a food box with the GPS facing up, and go for a walk, a bike ride, or better, a sail. It records whenever it has a fix, and stops by itself after 10 minutes still (or tap again).</li>
+    <li>Back home, open WakeBack on your phone next to the puck (press its button if it's gone to sleep). <b>You → Pucks</b>, tap the puck, <b>Get its tracks</b>: the track comes over Bluetooth and lands on the Sails tab.</li>
   </ol>
-  <pre>pip install pyserial
-python tools/pull_track.py</pre>
-  <div class="check"><b>Check:</b> it saves a file like <code>puck1_103000.csv</code>. Open <span class="pin">wakeback/viewer/index.html</span> in a browser and drag the file onto the map. That's your first real track.</div>
+  <div class="check"><b>Check:</b> the track is on the Sails tab. Tap it to replay. That's your first real track. With the app left open it fetches waiting tracks by itself within a minute or two.</div>
 </section>
 
 <section id="s10">
@@ -417,13 +416,13 @@ python tools/pull_track.py</pre>
   <h2>If something's wrong</h2>
   <div class="tablewrap"><table>
     <tr><th>You see</th><th>Try</th></tr>
-    <tr><td>Build or upload error in VS Code</td><td>Copy the red error text and send it to me. The test program hasn't been built on a real machine yet, so a small fix may be needed.</td></tr>
+    <tr><td>Build or upload error in VS Code</td><td>Copy the red error text and send it to me. A small fix may be needed.</td></tr>
     <tr><td>Upload fails, "no serial port"</td><td>Use a data USB cable (some are charge-only). Hold <b>B</b> while plugging in, then upload.</td></tr>
     <tr><td>Nothing in the Serial Monitor</td><td>Press the XIAO's <b>R</b> button. Check the monitor speed is 115200.</td></tr>
     <tr><td><code>GPS: NOT FOUND</code></td><td>Check the 3V3 and GND wires. Swap the TX and RX wires (the most common mistake).</td></tr>
     <tr><td>GPS found but never gets a fix</td><td>Go outside with a clear sky. The first fix can take a few minutes.</td></tr>
     <tr><td><code>IMU: NOT FOUND</code></td><td>Check VIN and GND. SDA and SCL may be swapped.</td></tr>
-    <tr><td>Heel reads wrong way or on the wrong axis</td><td><kbd>f</kbd> flips it, <kbd>a</kbd> swaps heel and pitch, <kbd>z</kbd> zeroes it.</td></tr>
+    <tr><td>Heel reads the wrong way</td><td>On the puck's screen in the app: <b>Advanced → Heel reads backwards</b>. To set zero, lay it flat and tap <b>Boat is level</b>.</td></tr>
     <tr><td><code>no battery</code></td><td>Check the battery's plugged in and charged, and the OUT+ and OUT− wires.</td></tr>
     <tr><td>Always <code>off the pad</code> on the Qi pad</td><td>Centre the coil. Check the Qi 5V and GND wires. Try another pad.</td></tr>
     <tr><td>Button does nothing</td><td>Check it's the NO pair, not NC. Meter on continuity across the two switch wires: beep only while pressed.</td></tr>
@@ -441,10 +440,10 @@ python tools/pull_track.py</pre>
     <tr><td>wakeback-carrier-v1-BOM.csv</td><td>Only if JLCPCB fits the parts: the parts list, uploaded as the BOM.</td></tr>
     <tr><td>wakeback-carrier-v1-CPL.csv</td><td>Only if JLCPCB fits the parts: where each part goes, uploaded as the CPL.</td></tr>
     <tr><td>wakeback.zip</td><td>The whole project. Unzip it on your computer.</td></tr>
-    <tr><td>firmware/bench_test</td><td>The test program for the puck. Open this folder in VS Code (PlatformIO).</td></tr>
-    <tr><td>tools/pull_track.py</td><td>Copies a recorded track off the puck.</td></tr>
+    <tr><td>firmware/puck</td><td>The puck firmware. Open this folder in VS Code (PlatformIO).</td></tr>
+    <tr><td>app/</td><td>The Android app: sets up your pucks, pulls their tracks over Bluetooth, and replays your sails.</td></tr>
     <tr><td>viewer/index.html</td><td>The replay viewer. Open it in a browser and drag tracks onto it.</td></tr>
-    <tr><td>server/</td><td>The dock software. For the Raspberry Pi later; runs on your computer for testing.</td></tr>
+    <tr><td>server/</td><td>The WakeBack server: stores sessions and runs accounts and friends. The app syncs tracks to it. Runs on your computer for testing, or in Docker on a NAS.</td></tr>
     <tr><td>hardware/carrier</td><td>The board design: pictures, notes, and the program that makes the Gerbers. You don't need to touch it.</td></tr>
     <tr><td>BUILD.md</td><td>The breadboard version of these steps, if you'd rather try it before the boards arrive.</td></tr>
   </table></div>

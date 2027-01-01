@@ -89,7 +89,7 @@ Solder the header pins onto the BNO085 first.
 Reset. **Check:** `IMU: found`. Put the breadboard flat, open the puck in the WakeBack app (You → Pucks, tap it) and tap **Boat is level**. Heel and pitch read about 0.
 
 Now decide which way the puck will sit on the boat, and tip the board the way the boat heels **to starboard**: heel should go **positive**.
-- If heel goes negative: **Advanced → Heel sign is backwards** on the page.
+- If heel goes negative: **Advanced → Heel reads backwards** on the puck's screen in the app.
 - Which way up it sits (on deck or under the thwart) and the twist from the bow are learnt by themselves once it's on the boat.
 
 These settings are remembered.

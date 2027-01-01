@@ -23,6 +23,7 @@ dependencies:
   geolocator: '>=13.0.1 <15.0.0'   # Record tab: the phone's own GPS, as a foreground service
   flutter_blue_plus: ^1.33.0        # talking to a puck over Bluetooth LE (lib/puck/puck_ble.dart)
   crypto: ^3.0.3                    # HMAC-SHA256: proving to a puck that this phone holds its key
+  permission_handler: ">=11.4.0 <13.0.0"
 
 dev_dependencies:
   flutter_test:
