@@ -31,6 +31,7 @@
 #include <esp_sleep.h>
 #include <esp_ota_ops.h>
 #include <esp_rom_crc.h>
+#include <esp_task_wdt.h>
 #include <driver/rtc_io.h>
 #include "track.h"
 
@@ -40,8 +41,16 @@
 static const char *FW = WB_FW_VERSION;
 
 // Arduino-ESP32 confirms a freshly flashed image as good before setup() runs unless this says otherwise. We want
-// the probation to really happen (a build that boots but can't talk to the app should roll back), so hold it off:
-// the image is confirmed when the app authenticates over Bluetooth, or after two minutes with the sensors alive.
+// the probation to really happen (a build that boots but can't talk to the app should roll back), so hold it off.
+// The rule (bleAuthed, otaProbationAtSleep):
+//   - a phone gets through over Bluetooth (authenticates; or, on a puck with no key, runs a command): confirmed.
+//   - it crashes or the watchdog bites before that: the bootloader goes back to the old firmware by itself.
+//   - it goes to sleep before that: an image can't stay on probation through deep sleep (the bootloader would take
+//     the old one back on the next wake), so it is settled there. Nobody tried to connect, Bluetooth is up and
+//     advertising, a sensor is alive and it has run a couple of minutes: confirmed, because "no phone came near"
+//     is no reason to undo an update. A phone did connect but never got through: left on probation, so the next
+//     wake is back on the old firmware.
+// Whichever way it goes the puck ends up on firmware that boots: there is nothing here that can loop.
 extern "C" bool verifyRollbackLater() { return true; }
 
 // ---------- pins ----------
@@ -62,6 +71,11 @@ static const float    PAD_TILT_DEG = 8.0f;                   // tilted this much
 static const uint32_t STILL_FOR_MS = 20000;                  // still this long = "at rest", the start point is remembered
 static const float    START_M = 30;                          // moved this far from rest = sailing, start recording
 static const uint32_t START_MOVING_MS = 5000;                // ...and been above STILL_KN for this long: indoor GPS wander moves 30 m but never holds a speed
+// Switched on while launching there is no rest point to move off from. Then a boat clearly under way starts a track
+// anyway: a clean fix (indoor fixes aren't), this speed held for half a minute with no more than a 2 s break, and
+// this far from where that run began, all inside two minutes.
+static const float    LAUNCH_KN = 1.0f, LAUNCH_HACC_M = 5, LAUNCH_M = 50;
+static const uint32_t LAUNCH_FOR_MS = 30000, LAUNCH_GAP_MS = 2000, LAUNCH_WITHIN_MS = 120000;
 static const float    MOVE_M = 20;                           // while recording, must move this far every...
 // ...this many minutes (S.stopMin, default 10, from the app), or the sail is over
 static const uint32_t PAD_GPS_NAP_MS = 60000;                // on the pad this long = indoors on the charger: rest until it's lifted
@@ -76,6 +90,11 @@ static const float    REST_TILT_DEG = 3.0f;                  // tilted this far 
 static const float    REST_BUMP_MS2 = 2.0f;                  // ...or a knock this much off 1 g (a trolley over a kerb)
 static const uint32_t REST_FIX_WAIT_MS = 10UL * 60 * 1000;   // no resting before the GPS has had its first fix, or this long to try for one
 static const uint32_t FLASH_RESERVE = 96 * 1024;             // stop writing when this little is left
+static const int      ORIENT_LEARN_S = 30;                   // still this long = which way up it's mounted is learnt (the first time)
+static const int      ORIENT_RELEARN_S = 600;                // ...and this long the other way up before a learnt one is changed (a capsize isn't a new mounting)
+static const uint32_t SENSOR_RETRY_MS = 15000;               // a GPS or IMU that didn't answer at start-up is asked again this often
+static const uint32_t WDT_S = 30;                            // the loop stuck this long (a hung I2C or GPS call) = restart, rather than sit there draining the battery
+static const uint32_t OTA_PROBATION_MS = 120000;             // new firmware must have run this long before going to sleep can confirm it
 // points a second while moving (1 while still) is a setting (S.recHz, 1/2/5/10, from the app): 5 is plenty for a dinghy and
 // in the compact format about 18 h of sailing fits in 4.5 MB; 10 halves that, 2 doubles it
 
@@ -111,9 +130,12 @@ struct {
 struct Settings {
   int puck = 1;
   String key = "";                   // issued by the server to the owner's account; "" until the puck has been set up
-  float zeroHeel = 0, zeroPitch = 0, twist = 0;
+  float levelUp[3] = {0, 0, 1};      // "up" seen from the puck with the boat sat level (the Level button). Kept in the puck's
+                                     // own frame so it stays right whatever the twist is later learnt to be
+  float twist = 0;
   bool twistLearned = false, flipHeel = false;
   int orientation = 0;               // 0 unknown, 1 deck (IMU up), 2 under the thwart (IMU down)
+  bool orientSet = false;            // the owner said which way up from the app: gravity doesn't overrule that
   bool autoRec = true, autoOff = true;
   int recHz = 5;                     // points a second while the boat is moving: 1, 2, 5 or 10
   int stopMin = 10;                  // minutes without moving 20 m = the sail is over
@@ -123,7 +145,16 @@ struct Settings {
 
 #include "ble.h"                     // needs S and FW
 
-static const int NVS_SCHEMA = 1;     // bump when the meaning of a stored key changes
+static const int NVS_SCHEMA = 2;     // bump when the meaning of a stored key changes (2: level kept as a vector, lux/luy/luz, not zh/zp)
+
+// which way up it is mounted; until that's known, whichever way up it is right now
+static bool mountedInverted() { return S.orientation == 2 || (S.orientation == 0 && imu.upZ < 0); }
+// the bow and starboard directions in the puck's own frame (its X is S.twist degrees clockwise of the bow, seen from above)
+static void mountAxes(bool inv, float &bowX, float &bowY, float &stbX, float &stbY) {
+  const float t = S.twist * DEG_TO_RAD;
+  bowX = cosf(t); bowY = inv ? -sinf(t) : sinf(t);
+  stbX = sinf(t); stbY = inv ? cosf(t) : -cosf(t);
+}
 
 static void loadSettings() {
   prefs.begin("puck", false);
@@ -141,11 +172,31 @@ static void loadSettings() {
   S.configured = prefs.getBool("cfg", false);
   S.puck = prefs.getInt("puck", 1);
   S.key = prefs.getString("key", "");
-  S.zeroHeel = prefs.getFloat("zh", 0); S.zeroPitch = prefs.getFloat("zp", 0);
   S.twist = prefs.getFloat("twist", 0);
   S.twistLearned = prefs.getBool("twl", false);
   S.flipHeel = prefs.getBool("flip", false);
   S.orientation = prefs.getInt("orient", 0);
+  S.orientSet = prefs.getBool("oset", false);
+  S.levelUp[0] = prefs.getFloat("lux", 0); S.levelUp[1] = prefs.getFloat("luy", 0); S.levelUp[2] = prefs.getFloat("luz", 1);
+  bool migrated = false;
+  if (prefs.getInt("wbv", NVS_SCHEMA) < 2) {
+    // Firmware before this kept the level as two boat-frame angles (heel = ±atan2(-upStb, upZ) - zh,
+    // pitch = atan2(-upBow, upZ) - zp), which went wrong when the twist was learnt afterwards. Turn them into the
+    // "up" they stood for, with the twist and mounting as stored, so a puck that was levelled still reads the same.
+    // (zh and zp are left where they are: if this firmware is rolled back, the old one still finds its level.)
+    const float zh = constrain(prefs.getFloat("zh", 0), -80.0f, 80.0f) * DEG_TO_RAD * (S.flipHeel ? -1 : 1);
+    const float zp = constrain(prefs.getFloat("zp", 0), -80.0f, 80.0f) * DEG_TO_RAD;
+    const bool inv = S.orientation == 2;
+    float bowX, bowY, stbX, stbY; mountAxes(inv, bowX, bowY, stbX, stbY);
+    const float uBow = -tanf(zp), uStb = -tanf(zh);          // per unit of "up" along the mast
+    S.levelUp[0] = uBow * bowX + uStb * stbX; S.levelUp[1] = uBow * bowY + uStb * stbY; S.levelUp[2] = inv ? -1 : 1;
+    migrated = true;
+  }
+  const float n = sqrtf(S.levelUp[0] * S.levelUp[0] + S.levelUp[1] * S.levelUp[1] + S.levelUp[2] * S.levelUp[2]);
+  if (n > 0.1f && n < 10) for (float &v : S.levelUp) v /= n;
+  else { S.levelUp[0] = S.levelUp[1] = 0; S.levelUp[2] = 1; }         // nonsense (or nan) in the store: no level set
+  if (migrated) { prefs.putFloat("lux", S.levelUp[0]); prefs.putFloat("luy", S.levelUp[1]); prefs.putFloat("luz", S.levelUp[2]); }
+  if (prefs.getInt("wbv", 0) != NVS_SCHEMA) prefs.putInt("wbv", NVS_SCHEMA);     // after the level has been carried over
   S.autoRec = prefs.getBool("arec", true); S.autoOff = prefs.getBool("auto", true);
   S.recHz = prefs.getInt("rhz", 5);
   S.stopMin = prefs.getInt("stopm", 10); S.sleepMin = prefs.getInt("slpm", 30);
@@ -154,11 +205,11 @@ static void loadSettings() {
 static void saveSettings() {
   prefs.putInt("puck", S.puck);
   prefs.putString("key", S.key);
-  prefs.putFloat("zh", S.zeroHeel); prefs.putFloat("zp", S.zeroPitch);
+  prefs.putFloat("lux", S.levelUp[0]); prefs.putFloat("luy", S.levelUp[1]); prefs.putFloat("luz", S.levelUp[2]);
   prefs.putFloat("twist", S.twist);
   prefs.putBool("twl", S.twistLearned);
   prefs.putBool("flip", S.flipHeel);
-  prefs.putInt("orient", S.orientation);
+  prefs.putInt("orient", S.orientation); prefs.putBool("oset", S.orientSet);
   prefs.putBool("arec", S.autoRec); prefs.putBool("auto", S.autoOff);
   prefs.putInt("rhz", S.recHz);
   prefs.putInt("stopm", S.stopMin); prefs.putInt("slpm", S.sleepMin);
@@ -181,8 +232,9 @@ uint32_t lastMotion = 0, lastRestSample = 0, lastImuEvent = 0;
 // reset or a re-flash), and thrown away by a part-way top-up, so the app can say "22% used in 2 h 10 min".
 RTC_DATA_ATTR uint32_t awakeSinceFull = 0;
 RTC_DATA_ATTR uint8_t sinceFullKnown = 0;
-bool appPendingVerify = false;
+bool appPendingVerify = false;        // new firmware on probation: see verifyRollbackLater at the top
 static void pollButton();
+static void busyService();
 // the pairing window: an app may give the puck a key without proving it holds one
 bool pairing = false; uint32_t pairingSince = 0;
 static bool pairingOpen() { return !S.key.length() || (pairing && millis() - pairingSince < PAIR_WINDOW_MS); }
@@ -205,7 +257,10 @@ File rec; String recName;
 uint32_t recStarted = 0, recLines = 0, lastPointMs = 0, lastFlush = 0;
 // where the boat was last at rest, to spot it moving off; and where it last was, to spot it stopping
 bool haveRest = false; int32_t restLat = 0, restLon = 0; uint32_t stillSince = 0, movingSince = 0;
-int32_t moveLat = 0, moveLon = 0; uint32_t lastMoveMs = 0;
+int32_t moveLat = 0, moveLon = 0; uint32_t lastMoveMs = 0, lastUsableFix = 0;
+// no rest point yet since it was switched on (or lifted off the pad): a boat clearly under way may start a track
+// without one (LAUNCH_KN). Not after a track has been stopped: that waits for the boat to sit still again.
+bool launchOk = true; uint32_t launchSince = 0, launchLastOk = 0; int32_t launchLat = 0, launchLon = 0;
 // The minute before the boat moved off: a ring of the latest points, encoded into the file when a track starts
 static const int PRE_POINTS = 400;                   // 80 s at 5 Hz (40 s at 10)
 TrackPoint *pre = nullptr; int preHead = 0, preLen = 0;
@@ -272,15 +327,23 @@ static int countTracks() { int n = 0; forEachTrack([&](const String &, size_t) {
 static int pendingCount() { return nTracks - (recording ? 1 : 0); }
 // the names, one per line, so a caller can delete as it goes (deleting while walking the folder isn't safe)
 static String trackNames() { String names; forEachTrack([&](const String &n, size_t) { names += n + "\n"; }); return names; }
+// at start-up: a track file with no complete point in it (a reset before the first write reached the flash leaves
+// one, empty or just the header) is no use, and the app trips over it
+static void binEmptyTracks() {
+  String names;
+  forEachTrack([&](const String &n, size_t size) { if (size < 8 + 25) names += n + "\n"; });
+  for (int s = 0; s < (int)names.length();) { const int e = names.indexOf('\n', s); LittleFS.remove(trackPath(names.substring(s, e))); s = e + 1; }
+}
 
 // words for the status line and the app, so they can't drift apart
 static const char *B(bool b) { return b ? "true" : "false"; }
 static const char *orientName() { return S.orientation == 1 ? "deck" : S.orientation == 2 ? "thwart" : "unknown"; }
 static const char *chargeName() { return !onPad ? "not" : battFull ? "full" : "charging"; }
 // ---------- GPS ----------
-// fixes a second: the logging rate while moving, but never below 5 so moving off is still spotted quickly.
-// 10 Hz costs the GPS ~10 mA more than 5 and at 5 Hz logging half of it was thrown away.
-static int navHz() { return S.recHz >= 5 ? S.recHz : 5; }
+// fixes a second: the logging rate while moving, but never below 4 so moving off is still spotted quickly
+// (4 for 2 Hz logging, so every other fix is a point: at 5 the points came 0.6 s apart). 10 Hz costs the GPS
+// ~10 mA more than 5 and at 5 Hz logging half of it was thrown away.
+static int navHz() { return S.recHz >= 5 ? S.recHz : S.recHz == 2 ? 4 : 5; }
 // everything the puck asks of the GPS, in one place: at start-up, after a rest, and again if it ever falls silent
 static void gpsConfigure() {
   gnss.setUART1Output(COM_TYPE_UBX);
@@ -288,18 +351,32 @@ static void gpsConfigure() {
   gnss.setNavigationFrequency(navHz());
   gnss.setAutoPVT(true);
 }
-static bool startGps() {
-  static const uint32_t bauds[] = {38400, 115200, 9600, 57600, 230400};
+static const uint32_t GPS_BAUDS[] = {38400, 115200, 9600, 57600, 230400};
+RTC_DATA_ATTR uint32_t gpsBaudKept = 0;        // the speed the GPS last answered at, kept through sleep (gpsBackToSleep)
+static bool gpsTry(uint32_t baud, uint16_t waitMs) {      // is the GPS there at this speed?
   Serial1.setRxBufferSize(4096);
-  for (uint32_t b : bauds) {
-    Serial1.begin(b, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
-    delay(50);
-    if (gnss.begin(Serial1, 1200)) { gpsBaud = b; break; }
-    Serial1.end();
-  }
+  Serial1.begin(baud, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+  delay(50);
+  if (gnss.begin(Serial1, waitMs)) { gpsBaud = gpsBaudKept = baud; return true; }
+  Serial1.end();
+  return false;
+}
+static bool startGps() {
+  for (uint32_t b : GPS_BAUDS) { esp_task_wdt_reset(); if (gpsTry(b, 1200)) break; }
   if (!gpsBaud) return false;
   gpsConfigure();
   return true;
+}
+// A wake that turns out to be a knock on the button goes straight back to sleep. But the chip's boot messages come
+// out of GPIO43 on every wake, which is the GPS's RX, and any byte there brings the GPS out of standby: it would
+// then sit awake, flattening the battery, while the puck sleeps. So say goodnight to it again first.
+static void gpsBackToSleep() {
+  if (!gpsBaudKept) return;                    // never heard from it: there is nothing to tell
+  Serial1.begin(gpsBaudKept, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+  delay(50);
+  gnss.begin(Serial1, 1200);                   // (if it was asleep after all this wakes it; begin waits until it answers)
+  gnss.powerOffWithInterrupt(0, VAL_RXM_PMREQ_WAKEUPSOURCE_UARTRX);
+  Serial1.flush(); delay(20);                  // the whole message out before the UART stops with the chip
 }
 
 // The GPS is the biggest draw after the radio, and pointless while the puck is on a charger indoors or sat on a
@@ -348,32 +425,47 @@ static bool enableImuReports() {
   bno.enableReport(SH2_ROTATION_VECTOR, S.twistLearned ? 1000000 : 100000);
   return ok;
 }
+static bool imuTry() { return bno.begin_I2C(BNO08x_I2CADDR_DEFAULT, &Wire) && enableImuReports(); }
 static bool startImu() {
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(100000);
   // the BNO085 is slow to wake after power-up and sometimes misses the first hello: ask a few times
   for (int i = 0; i < 5; i++) {
-    if (bno.begin_I2C(BNO08x_I2CADDR_DEFAULT, &Wire)) return enableImuReports();
+    if (imuTry()) return true;
     delay(300);
   }
   return false;
 }
 
-// heel and pitch in the boat's frame from "up" seen in the puck's frame, the mounting twist and which way up it is
+// Heel and pitch in the boat's frame of an "up" seen in the puck's frame, from the mounting twist and which way up
+// it is. "Up" has a part along the bow when the bow is raised, and a part away from starboard when that side is down:
+static void anglesOf(const float u[3], float &heel, float &pitch) {
+  const bool inv = mountedInverted();
+  float bowX, bowY, stbX, stbY; mountAxes(inv, bowX, bowY, stbX, stbY);
+  const float upZ = inv ? -u[2] : u[2];
+  const float upBow = u[0] * bowX + u[1] * bowY;
+  const float upStb = u[0] * stbX + u[1] * stbY;
+  heel = atan2f(-upStb, upZ) * RAD_TO_DEG;              // + = heeled to starboard
+  pitch = atan2f(upBow, upZ) * RAD_TO_DEG;              // + = bow up (it was the other way round until Dec 2026)
+}
+// "Up" as it would be seen had the puck been mounted dead level: turned by the smallest rotation that takes the
+// levelled "up" (S.levelUp) onto the puck's own Z. Done in the puck's frame, before the twist comes into it, so
+// learning the twist later doesn't upset the level.
+static void levelled(const float v[3], float out[3]) {
+  const float s = S.levelUp[2] < 0 ? -1.0f : 1.0f;                    // Z points down under the thwart
+  const float wx = S.levelUp[1] * s, wy = -S.levelUp[0] * s;          // levelUp x (0, 0, s); its Z part is 0
+  const float k = 1.0f / (1.0f + S.levelUp[2] * s);                   // 1 / (1 + cos of the angle): never less than 1 underneath
+  const float qx = wy * v[2], qy = -wx * v[2], qz = wx * v[1] - wy * v[0];      // w x v
+  out[0] = v[0] + qx + k * (wy * qz);                                 // v + w x v + (w x (w x v)) / (1 + cos)
+  out[1] = v[1] + qy - k * (wx * qz);
+  out[2] = v[2] + qz + k * (wx * qy - wy * qx);
+}
 static void boatAngles() {
-  const float t = S.twist * DEG_TO_RAD;
-  const bool inv = S.orientation == 2;
-  // the bow and starboard directions in the puck's own frame
-  const float bowX = cosf(t), bowY = inv ? -sinf(t) : sinf(t);
-  const float stbX = sinf(t), stbY = inv ? cosf(t) : -cosf(t);
-  const float upZ = inv ? -imu.upZ : imu.upZ;
-  const float upBow = imu.upX * bowX + imu.upY * bowY;
-  const float upStb = imu.upX * stbX + imu.upY * stbY;
-  float heel = atan2f(-upStb, upZ) * RAD_TO_DEG;        // + = heeled to starboard
-  float pitch = atan2f(-upBow, upZ) * RAD_TO_DEG;       // + = bow up
-  if (S.flipHeel) heel = -heel;
-  imu.heel = wrap180(heel - S.zeroHeel);
-  imu.pitch = wrap180(pitch - S.zeroPitch);
+  const float up[3] = {imu.upX, imu.upY, imu.upZ};
+  float u[3]; levelled(up, u);
+  float heel, pitch; anglesOf(u, heel, pitch);
+  imu.heel = S.flipHeel ? -heel : heel;
+  imu.pitch = pitch;
 }
 
 static float angleFrom(const float ref[3]) {     // degrees between "up" now and a remembered "up"
@@ -425,21 +517,34 @@ static void enterRest(const char *why) {
 }
 
 // the app and the serial monitor both calibrate, through these
-static void calLevel() {          // the current heel and pitch (before zeroing) become the new zero
-  S.zeroHeel = wrap180(S.zeroHeel + imu.heel); S.zeroPitch = wrap180(S.zeroPitch + imu.pitch); saveSettings();
+static void calLevel() {          // "up" as the puck sees it now is what level looks like: heel and pitch read 0 here
+  const float n = sqrtf(imu.upX * imu.upX + imu.upY * imu.upY + imu.upZ * imu.upZ);
+  if (n > 0.5f) { S.levelUp[0] = imu.upX / n; S.levelUp[1] = imu.upY / n; S.levelUp[2] = imu.upZ / n; }
+  saveSettings();
 }
-static void calFlipHeel() {       // starboard reads as port: flip the sign (and the zero with it)
-  S.flipHeel = !S.flipHeel; S.zeroHeel = -S.zeroHeel; saveSettings();
+static void calFlipHeel() {       // starboard reads as port: flip the sign (level still reads 0)
+  S.flipHeel = !S.flipHeel; saveSettings();
 }
-static void setTwist(float deg) { S.twist = wrap180(deg); S.twistLearned = true; saveSettings(); if (imuOk) enableImuReports(); }
-static void calReset() { S.zeroHeel = S.zeroPitch = S.twist = 0; S.twistLearned = false; S.flipHeel = false; S.orientation = 0; saveSettings(); if (imuOk) enableImuReports(); }
+// A heel flip made while the twist wasn't known was a patch for exactly that (a puck turned stern-first reads port as
+// starboard until the twist is learnt). Once the twist is known the sign comes right by itself, so the patch goes.
+static void twistNowKnown() { if (!S.twistLearned) { S.twistLearned = true; S.flipHeel = false; } }
+static void setTwist(float deg) { S.twist = wrap180(deg); twistNowKnown(); saveSettings(); if (imuOk) enableImuReports(); }
+static void calReset() {
+  S.levelUp[0] = S.levelUp[1] = 0; S.levelUp[2] = 1; S.twist = 0; S.twistLearned = false; S.flipHeel = false;
+  S.orientation = 0; S.orientSet = false; saveSettings(); if (imuOk) enableImuReports();
+}
 
 // which way up (at rest) and the mounting twist (while sailing straight): learnt in the background, once a second
 static void learnMounting() {
+  if (!imuOk) return;
+  // Which way up: half a minute still settles it the first time. After that gravity only overrules what was learnt
+  // after ten minutes the other way up, never during a track (a capsized boat is not a puck moved to the thwart),
+  // never on the pad (it charges whichever way up it's put down), and never if the owner said which from the app.
   const bool still = gps.fix >= 2 ? gps.sogKn < STILL_KN : true;
-  if (still) {
+  const bool mayLearn = still && (!S.orientation || (!S.orientSet && !recording && !onPad));
+  if (mayLearn) {
     imu.restUpZ += imu.upZ; imu.restN++;
-    if (imu.restN >= 30) {                                    // half a minute still
+    if (imu.restN >= (S.orientation ? ORIENT_RELEARN_S : ORIENT_LEARN_S)) {
       const float avg = imu.restUpZ / imu.restN;
       const int o = avg > 0.5f ? 1 : avg < -0.5f ? 2 : 0;
       if (o && o != S.orientation) { S.orientation = o; saveSettings(); }
@@ -458,7 +563,7 @@ static void learnMounting() {
       S.twist = wrap180(S.twist + err * (S.twistLearned ? 0.02f : 0.2f));
       static int settled = 0;
       if (fabsf(err) < 5) settled++; else settled = 0;
-      if (settled > 60 && !S.twistLearned) { S.twistLearned = true; saveSettings(); enableImuReports(); }
+      if (settled > 60 && !S.twistLearned) { twistNowKnown(); saveSettings(); enableImuReports(); }
       if (millis() - lastSave > 120000) { lastSave = millis(); saveSettings(); }
     }
   }
@@ -497,14 +602,22 @@ static void startRecording(bool manual) {
   if (!fsOk || recording) return;
   if (fsFree < FLASH_RESERVE) { flashFull = true; return; }
   leaveRest("recording");
-  const uint64_t t = nowMs() ? nowMs() : gps.tMs;
+  uint64_t t = nowMs() ? nowMs() : gps.tMs;
+  uint32_t up = millis() / 1000;
   char name[48];
-  if (t) {
-    int y; unsigned mo, d; civilFromDays((int64_t)(t / 1000 / 86400), y, mo, d);
-    const uint32_t s = (uint32_t)((t / 1000) % 86400);
-    snprintf(name, sizeof name, "%s/puck%d_%04d%02u%02u_%02lu%02lu%02lu.wbt", TRK_DIR, S.puck, y, mo, d,
-             (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
-  } else snprintf(name, sizeof name, "%s/puck%d_notime_%lu.wbt", TRK_DIR, S.puck, (unsigned long)(millis() / 1000));
+  // A track already on the puck is never written over: "notime" names count from when the puck woke, so two
+  // sessions can land on the same one. Step the name on (a second, or one) until it's free.
+  for (int tries = 0;; tries++) {
+    if (t) {
+      int y; unsigned mo, d; civilFromDays((int64_t)(t / 1000 / 86400), y, mo, d);
+      const uint32_t s = (uint32_t)((t / 1000) % 86400);
+      snprintf(name, sizeof name, "%s/puck%d_%04d%02u%02u_%02lu%02lu%02lu.wbt", TRK_DIR, S.puck, y, mo, d,
+               (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+    } else snprintf(name, sizeof name, "%s/puck%d_notime_%lu.wbt", TRK_DIR, S.puck, (unsigned long)up);
+    if (!LittleFS.exists(name)) break;
+    if (tries >= 500) { Serial.println("Couldn't find a free name for the track."); return; }
+    if (t) t += 1000; else up++;
+  }
   rec = LittleFS.open(name, FILE_WRITE);
   if (!rec) { Serial.println("Couldn't create the track file."); return; }
   uint8_t h[8]; wbtHeader(h, S.puck); rec.write(h, 8);
@@ -515,7 +628,7 @@ static void startRecording(bool manual) {
   recName = String(name).substring(strlen(TRK_DIR) + 1);
   recording = true; recManual = manual; recStarted = millis(); recLines = 0; lastFlush = millis();
   countTracks();
-  moveLat = gps.lat; moveLon = gps.lon; lastMoveMs = millis();
+  moveLat = gps.lat; moveLon = gps.lon; lastMoveMs = millis(); launchSince = 0;
   Serial.printf("Recording %s (%s).\n", recName.c_str(), manual ? "button" : "the boat moved off");
 }
 
@@ -526,7 +639,7 @@ static void stopRecording(const char *why) {
   // a track with nothing in it is no use to anyone
   if (recLines < 10) { LittleFS.remove(trackPath(recName)); Serial.println("Too short, binned."); }
   countTracks();
-  haveRest = false; stillSince = 0;
+  haveRest = false; stillSince = 0; launchOk = false; launchSince = 0;
 }
 
 // one GPS fix: log it (at the full rate while moving, once a second while still), and watch for moving off / stopping
@@ -535,7 +648,8 @@ static void onFix() {
   const uint64_t t = clockSet ? nowMs() : gps.tMs;
   const bool moving = gps.sogKn > STILL_KN;
   const uint32_t gap = moving ? 1000 / S.recHz : 1000;
-  if (gps.fix >= 2 && t && (m - lastPointMs >= gap - 5)) {
+  // fixes come every 1000 / navHz ms, give or take how busy the loop was: one that's up to half a fix early is on time
+  if (gps.fix >= 2 && t && (m - lastPointMs + 500 / navHz() >= gap)) {
     lastPointMs = m;
     const TrackPoint pt = {t, gps.lat, gps.lon, gps.sogKn, gps.cogDeg, imu.heel, imu.pitch};
     if (recording) {
@@ -549,8 +663,10 @@ static void onFix() {
     } else preAdd(pt);
   }
 
-  // movement from rest
+  // movement from rest. Without a usable fix nothing here runs: the boat counts as not having moved, and the
+  // "sail over" clock in everySecond keeps running
   if (gps.fix < 3 || gps.hAccM > 15) return;
+  lastUsableFix = m;
 
   // on the road? (a track started by hand is left alone: whoever pressed the button meant it)
   if (gps.sogKn > ROAD_KN) { lastFast = m; if (!fastSince) fastSince = m; } else fastSince = 0;
@@ -566,7 +682,7 @@ static void onFix() {
     }
   }
   if (onRoad && m - lastFast > ROAD_CLEAR_MS) { onRoad = false; Serial.println("Off the road."); }
-  if (onRoad && !recording) { haveRest = false; stillSince = 0; movingSince = 0; return; }   // nor does the drive count as activity: the puck may sleep
+  if (onRoad && !recording) { haveRest = false; stillSince = 0; movingSince = 0; launchOk = false; launchSince = 0; return; }   // nor does the drive count as activity: the puck may sleep
 
   if (!moving) { if (!stillSince) stillSince = m; movingSince = 0; }
   else { stillSince = 0; if (!movingSince) movingSince = m; }
@@ -575,15 +691,21 @@ static void onFix() {
   const bool underWay = movingSince && m - movingSince > START_MOVING_MS;
   if (underWay) lastActive = lastMotion = m;
   if (!recording) {
-    if (stillSince && m - stillSince > STILL_FOR_MS) { haveRest = true; restLat = gps.lat; restLon = gps.lon; }
+    if (stillSince && m - stillSince > STILL_FOR_MS) { haveRest = true; launchOk = false; restLat = gps.lat; restLon = gps.lon; }
     // start: far enough from rest to beat the fix accuracy, and under way
     const bool farEnough = distM(restLat, restLon, gps.lat, gps.lon) > fmaxf(START_M, 4 * gps.hAccM);
-    if (S.autoRec && !onPad && !flashFull && haveRest && farEnough && underWay) startRecording(false);
-  } else {
-    if (distM(moveLat, moveLon, gps.lat, gps.lon) > MOVE_M) { moveLat = gps.lat; moveLon = gps.lon; lastMoveMs = m; }
-    // a track started by the button ends the same way as an automatic one: ten minutes without going anywhere
-    if (m - lastMoveMs > (uint32_t)S.stopMin * 60000UL) stopRecording("still too long");
-  }
+    bool go = haveRest && farEnough && underWay;
+    // ...or, with no rest point yet (switched on while launching), clearly under way: see LAUNCH_KN
+    if (launchSince && (m - launchLastOk > LAUNCH_GAP_MS || m - launchSince > LAUNCH_WITHIN_MS)) launchSince = 0;
+    if (!launchOk || haveRest) launchSince = 0;
+    else if (gps.hAccM <= LAUNCH_HACC_M && gps.sogKn > LAUNCH_KN) {
+      if (!launchSince) { launchSince = m; launchLat = gps.lat; launchLon = gps.lon; }
+      launchLastOk = m;
+      if (m - launchSince >= LAUNCH_FOR_MS && distM(launchLat, launchLon, gps.lat, gps.lon) > LAUNCH_M) go = true;
+    }
+    if (S.autoRec && !onPad && !flashFull && go) startRecording(false);
+  } else if (distM(moveLat, moveLon, gps.lat, gps.lon) > MOVE_M) { moveLat = gps.lat; moveLon = gps.lon; lastMoveMs = m; }
+  // (the track ends in everySecond, when it hasn't moved on for stopMin minutes)
 }
 
 // ---------- LEDs ----------
@@ -628,9 +750,21 @@ static void armWakeAndSleep() {
   esp_deep_sleep_start();
 }
 
+// New firmware that no phone has got through to yet, and the puck is off to sleep: settle it now (the rule is at the
+// top, by verifyRollbackLater). Not confirmed here = the old firmware is back on the next wake.
+static void otaProbationAtSleep() {
+  if (!appPendingVerify) return;
+  if (!bleEverConnected && bleAdvOk && millis() > OTA_PROBATION_MS && (gpsOk || imuOk)) {
+    esp_ota_mark_app_valid_cancel_rollback(); appPendingVerify = false;
+    Serial.println("New firmware confirmed (it ran cleanly, and no phone tried to connect).");
+  } else Serial.println("New firmware NOT confirmed: the old one comes back on the next wake.");
+}
+
 static void goToSleep(const char *why) {
+  esp_task_wdt_reset();
   if (recording) stopRecording("sleeping");
   saveSettings();
+  otaProbationAtSleep();
   Serial.printf("Sleeping (%s). Press the button or put it on the pad to wake it.\n", why);
   Serial.flush();
   bleStop();
@@ -654,9 +788,12 @@ static String statusJson() {
   snprintf(b, sizeof b, "\"gps\":{\"ok\":%s,\"fix\":%d,\"sats\":%d,\"lat\":%.7f,\"lon\":%.7f,\"sog\":%.2f,\"cog\":%.1f,\"hacc\":%.1f,\"hz\":%.0f},",
            B(gpsOk), gps.fix, gps.sats, gps.lat / 1e7, gps.lon / 1e7, gps.sogKn, gps.cogDeg, gps.hAccM, gps.rateHz);
   j += b;
+  // the level as the app has always been told it: what heel and pitch would read, with the boat level, had it not been set
+  float zeroHeel, zeroPitch; anglesOf(S.levelUp, zeroHeel, zeroPitch);
+  if (S.flipHeel) zeroHeel = -zeroHeel;
   snprintf(b, sizeof b, "\"imu\":{\"ok\":%s,\"heel\":%.1f,\"pitch\":%.1f,\"heading\":%.0f,\"twist\":%.1f,\"twist_learned\":%s,\"orientation\":\"%s\",\"mag\":%d,\"zero_heel\":%.1f,\"zero_pitch\":%.1f,\"flip\":%s},",
            B(imuOk), imu.heel, imu.pitch, isnan(imu.headingX) ? -1.0f : fmodf(imu.headingX - S.twist + 720, 360), S.twist, B(S.twistLearned),
-           orientName(), imu.magStatus, S.zeroHeel, S.zeroPitch, B(S.flipHeel));
+           orientName(), imu.magStatus, zeroHeel, zeroPitch, B(S.flipHeel));
   j += b;
   snprintf(b, sizeof b, "\"batt\":{\"mv\":%d,\"pct\":%d,\"on_pad\":%s,\"charging\":\"%s\",\"since_full_s\":%ld},\"rec\":{\"on\":%s,\"secs\":%lu,\"lines\":%lu,\"file\":\"%s\"},",
            (int)battMv, batteryPct(battMv), B(onPad), chargeName(), sinceFullKnown ? (long)awakeSinceFull : -1L,
@@ -693,7 +830,7 @@ static String urlDecode(const String &v) {
 static void eraseTracks(const char *why) {
   if (recording) stopRecording(why);
   const String names = trackNames();
-  for (int s = 0; s < (int)names.length();) { const int e = names.indexOf('\n', s); LittleFS.remove(trackPath(names.substring(s, e))); s = e + 1; }
+  for (int s = 0; s < (int)names.length();) { const int e = names.indexOf('\n', s); LittleFS.remove(trackPath(names.substring(s, e))); s = e + 1; esp_task_wdt_reset(); }
   countTracks(); measureFs(); flashFull = false;
   Serial.printf("All tracks erased (%s).\n", why);
 }
@@ -723,10 +860,10 @@ static String applySettings(const String &form, bool &keyChanged) {
   if (S.puck != oldPuck || keyChanged) bleAdvRefresh(S.puck, S.key, pendingCount());
   return "Saved.";
 }
-// told which way up it is: the learner still corrects it later if gravity says otherwise for half a minute
+// told which way up it is: that stands (the learner leaves it alone) until the calibration is cleared
 static bool setOrientation(int o) {
   if (o != 1 && o != 2) return false;
-  S.orientation = o; saveSettings(); return true;
+  S.orientation = o; S.orientSet = true; saveSettings(); return true;
 }
 static bool deleteTrack(const String &name) {
   if (!safeName(name) || !LittleFS.exists(trackPath(name))) return false;
@@ -735,27 +872,29 @@ static bool deleteTrack(const String &name) {
   return true;
 }
 // a track's raw bytes from offset to the end, over the data characteristic; the caller reports total and CRC-32
-// (of the bytes sent). The button and the LED keep working while a big track streams out.
+// (of the bytes sent). A big track takes a minute or more: the GPS, a track being recorded meanwhile, the IMU, the
+// button and the LED are all kept going from inside the loops here (busyService), so pulling yesterday's sail
+// doesn't leave a hole in today's.
 static bool streamTrack(const String &name, size_t offset, size_t &total, uint32_t &crc, uint32_t &crcFile) {
   if (!safeName(name) || (recording && name == recName)) return false;
   File f = LittleFS.open(trackPath(name), FILE_READ);
   if (!f) return false;
   total = f.size(); crc = 0; crcFile = 0;
   if (offset > total) { f.close(); return false; }
-  uint8_t buf[244]; size_t n; bool ok = true; int count = 0;
-  while ((n = f.read(buf, sizeof buf)) > 0) crcFile = esp_rom_crc32_le(crcFile, buf, n);   // the whole file, so the app can check what it has assembled
-  if (!f.seek(offset)) { f.close(); return false; }
   transferring = true; led();
+  uint8_t buf[244]; size_t n;
+  while ((n = f.read(buf, sizeof buf)) > 0) { crcFile = esp_rom_crc32_le(crcFile, buf, n); busyService(); }   // the whole file, so the app can check what it has assembled
+  bool ok = f.seek(offset);
   const size_t chunk = bleChunk();
-  while ((n = f.read(buf, min(chunk, sizeof buf))) > 0) {
+  while (ok && (n = f.read(buf, min(chunk, sizeof buf))) > 0) {
     if (!bleData(buf, n)) { ok = false; break; }
     crc = esp_rom_crc32_le(crc, buf, n);
-    if (++count % 8 == 0) { pollButton(); led(); }
+    busyService();
   }
   f.close();
   transferring = false;
   lastActive = millis();
-  Serial.printf("Sent %s from %u: %s\n", name.c_str(), (unsigned)offset, ok ? "ok" : "link dropped");
+  Serial.printf("Sent %s from %u: %s\n", name.c_str(), (unsigned)offset, ok ? "ok" : "not finished (link dropped?)");
   return ok;
 }
 // CRC-32 of a track's first len bytes: the app asks before it carries on with a pull that was cut off, to be sure
@@ -771,14 +910,34 @@ static bool trackCrc(const String &name, size_t len, uint32_t &crc) {
     const size_t n = f.read(buf, min(left, sizeof buf));
     if (!n) break;
     crc = esp_rom_crc32_le(crc, buf, n); left -= n;
+    busyService();
   }
   f.close();
   return left == 0;
 }
 // firmware over Bluetooth, in pieces
-static bool otaBegin(size_t bytes) { if (recording) stopRecording("firmware update"); transferring = true; led(); return Update.begin(bytes); }
+static void otaAbort() { if (Update.isRunning()) Update.abort(); transferring = false; }      // drop a half-sent image, LED back to normal
+static bool otaBegin(size_t bytes) {
+  otaAbort();                                   // one that was cut off part-way must not stop this one starting
+  if (recording) stopRecording("firmware update");
+  if (!Update.begin(bytes)) return false;
+  transferring = true; led();
+  return true;
+}
 static bool otaWrite(const uint8_t *data, size_t len) { return Update.write((uint8_t *)data, len) == len; }
-static bool otaEnd() { transferring = false; return Update.end(true); }
+static bool otaEnd() {
+  esp_task_wdt_reset();                         // checking the whole image takes a moment
+  const bool ok = Update.end(true);
+  otaAbort();
+  return ok;
+}
+// a restart that was asked for: the track is closed and the settings saved first
+static void restartPuck(const char *why) {
+  if (recording) stopRecording(why);
+  saveSettings();
+  Serial.printf("Restarting (%s).\n", why); Serial.flush();
+  ESP.restart();
+}
 static void bleNote(const char *what) { Serial.printf("BLE: %s\n", what); lastActive = millis(); }
 static void bleAuthed() {
   if (appPendingVerify) { esp_ota_mark_app_valid_cancel_rollback(); appPendingVerify = false; Serial.println("New firmware confirmed."); }
@@ -836,7 +995,7 @@ static void everySecond() {
   if (padNow != onPad) {
     onPad = padNow; lastActive = millis(); padSince = millis();
     if (onPad) { if (recording) stopRecording("on the pad"); }
-    else { leaveRest("lifted off the pad"); lastMotion = millis(); haveRest = false; stillSince = 0; }
+    else { leaveRest("lifted off the pad"); lastMotion = millis(); haveRest = false; stillSince = 0; launchOk = true; launchSince = 0; }
   }
   battFull = onPad && battMv >= 4150;
   // "full" is remembered for the whole visit to the pad: once the charger stops, the cell settles back under 4.15 V
@@ -849,6 +1008,27 @@ static void everySecond() {
   }
   // awake and not resting, the IMU reports 50 times a second: five seconds of nothing and it's asked again
   if (imuOk && !resting && millis() - lastImuEvent > 5000) { enableImuReports(); lastImuEvent = millis(); }
+  // A GPS or IMU that didn't answer at start-up (a GPS slow out of standby, the BNO085 missing its hello) would
+  // otherwise mean nothing recorded until the next wake: ask again every so often, one quick try at a time. The GPS
+  // at the speed it last used and at the others turn about.
+  static uint32_t lastProbe = 0; static unsigned probes = 0;
+  if ((!gpsOk || !imuOk) && !transferring && millis() - lastProbe > SENSOR_RETRY_MS) {
+    if (!gpsOk) {
+      const uint32_t baud = gpsBaudKept && probes % 2 == 0 ? gpsBaudKept : GPS_BAUDS[(probes / 2) % 5];
+      if (gpsTry(baud, 400)) { gpsConfigure(); gpsOk = true; Serial.printf("GPS found at %lu baud.\n", (unsigned long)baud); }
+    }
+    if (!imuOk && imuTry()) { imuOk = true; lastImuEvent = lastRestSample = lastMotion = millis(); Serial.println("IMU found."); }
+    probes++; lastProbe = millis();
+  }
+
+  // The sail is over when the boat hasn't gone 20 m in stopMin minutes; a track started by the button ends the same
+  // way. Checked here, not on each fix: time without a usable fix counts as not moving too, so a tap of the button
+  // in the kit bag doesn't record until the battery is flat. A dropout shorter than stopMin costs nothing.
+  if (recording && millis() - lastMoveMs > (uint32_t)S.stopMin * 60000UL) {
+    const bool blind = millis() - lastUsableFix > 60000;
+    stopRecording(blind ? "no usable GPS fix for too long" : "still too long");
+    if (blind) launchOk = true;                 // if it was a sail after all, it's picked up again when the fix comes back
+  }
 
   // Has the puck been left alone? A tilt, a held speed (onFix), a track being recorded or the app on the line all say no.
   if (!resting) {
@@ -870,9 +1050,29 @@ static void everySecond() {
   if (flashFull && fsFree > FLASH_RESERVE * 2) flashFull = false;
   if (bleConnected) lastActive = millis();      // the app is talking to us: not idle (a tilt alone doesn't count: a boat rocking on its trailer must still let the puck sleep)
   if (pendingCount() != blePendingAdvertised) bleAdvRefresh(S.puck, S.key, pendingCount());   // the advert says how many tracks are waiting
-  if (S.autoOff && !onPad && !recording && !pairingOpen() && millis() - lastActive > (uint32_t)S.sleepMin * 60000UL) goToSleep("still too long");
-  // new firmware that has run a couple of minutes with the sensors alive counts as good even with no app about
-  if (appPendingVerify && millis() > 120000 && (gpsOk || imuOk)) { esp_ota_mark_app_valid_cancel_rollback(); appPendingVerify = false; }
+  // (the pairing window the button opened keeps it awake, not the mere lack of a key: an unpaired puck sleeps like any other)
+  if (S.autoOff && !onPad && !recording && !pairing && millis() - lastActive > (uint32_t)S.sleepMin * 60000UL) goToSleep("still too long");
+}
+
+// Everything that must never wait long: the GPS and the track, the IMU, the button, the LED, the once-a-second jobs.
+static void service() {
+  static uint32_t lastSec = 0;
+  esp_task_wdt_reset();
+  pollGps();
+  if (gps.fresh) { gps.fresh = false; onFix(); }
+  pollImu();
+  pollButton();
+  led();
+  const uint32_t m = millis();
+  if (m - lastSec >= 1000) { lastSec = m; everySecond(); }
+}
+// ...and the same from inside a long job (a track going out, a CRC over a big file), every 40 ms: often enough for
+// 10 Hz of GPS, seldom enough not to slow the transfer
+static void busyService() {
+  static uint32_t last = 0;
+  if (millis() - last < 40) return;
+  service();
+  last = millis();
 }
 
 // ---------- serial ----------
@@ -931,8 +1131,11 @@ void setup() {
   if (cause == ESP_SLEEP_WAKEUP_EXT0) {
     const uint32_t t = millis();
     while (digitalRead(PIN_BTN) == LOW && millis() - t < WAKE_HOLD_MS) delay(5);
-    if (millis() - t < WAKE_HOLD_MS) armWakeAndSleep();     // a knock, not a press
+    if (millis() - t < WAKE_HOLD_MS) { gpsBackToSleep(); armWakeAndSleep(); }     // a knock, not a press
   }
+  // the watchdog: if loop() stops coming round (a hung I2C or GPS call), restart instead of sitting there awake
+  esp_task_wdt_init(WDT_S, true);
+  esp_task_wdt_add(NULL);
   // 80 MHz is plenty for 10 Hz of GPS, 50 Hz of IMU and Bluetooth (the radio needs no more), and saves about 10 mA
   // over the 240 MHz default, all day
   setCpuFrequencyMhz(80);
@@ -945,15 +1148,23 @@ void setup() {
 
   loadSettings();
   pre = (TrackPoint *)malloc(sizeof(TrackPoint) * PRE_POINTS);
-  Serial.printf("\nWakeBack puck %d, firmware %s%s\n", S.puck, FW, woken ? " (woken)" : "");
-  fsOk = LittleFS.begin(true);
+  const esp_reset_reason_t why = esp_reset_reason();
+  Serial.printf("\nWakeBack puck %d, firmware %s%s\n", S.puck, FW, woken ? " (woken)" : why == ESP_RST_TASK_WDT || why == ESP_RST_INT_WDT || why == ESP_RST_WDT ? " (RESTARTED BY THE WATCHDOG)" : why == ESP_RST_PANIC ? " (RESTARTED AFTER A CRASH)" : "");
+  // A mount that fails once (a brown-out as it woke, say) must not cost the tracks still on the puck: try a few
+  // times before deciding the flash really is blank or broken and formatting it.
+  for (int i = 0; i < 3 && !fsOk; i++) { fsOk = LittleFS.begin(false); if (!fsOk) delay(200); }
+  if (!fsOk) { Serial.println("Storage won't mount: formatting it."); esp_task_wdt_reset(); fsOk = LittleFS.begin(true); }
+  esp_task_wdt_reset();
   if (fsOk && !LittleFS.exists(TRK_DIR)) LittleFS.mkdir(TRK_DIR);
+  if (fsOk) binEmptyTracks();
   gpsOk = startGps();
+  esp_task_wdt_reset();
   imuOk = startImu();
+  esp_task_wdt_reset();
   measureFs(); countTracks();
   flashFull = fsOk && fsFree < FLASH_RESERVE;
 
-  // after an over-the-air update the new image runs once on probation; it's confirmed when the app authenticates (or 2 min alive)
+  // after an over-the-air update the new image runs on probation until a phone gets through to it (see verifyRollbackLater at the top)
   const esp_partition_t *run = esp_ota_get_running_partition();
   esp_ota_img_states_t st;
   if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) appPendingVerify = true;
@@ -968,21 +1179,17 @@ void setup() {
 }
 
 void loop() {
-  static String in; static uint32_t lastSec = 0, lastStatus = 0;
+  static String in; static uint32_t lastStatus = 0;
   while (Serial.available()) {
     const char ch = Serial.read();
     if (ch == '\n' || ch == '\r') { command(in); in = ""; } else if (in.length() < 48) in += ch;
   }
-  pollGps();
-  if (gps.fresh) { gps.fresh = false; onFix(); }
-  pollImu();
-  pollButton();
-  // run any command the app sent over Bluetooth, on this task. Sending a track can take a minute with the IMU
-  // unread: that silence isn't the IMU's fault, so the rest watchdog starts counting again from here.
+  service();
+  // run any command the app sent over Bluetooth, on this task. One that took a while (erasing, a firmware image
+  // being checked) leaves the IMU unread: that silence isn't the IMU's fault, so the rest watchdog starts counting
+  // again from here.
   if (blePoll()) lastRestSample = lastImuEvent = millis();
-  led();
   const uint32_t m = millis();
-  if (m - lastSec >= 1000) { lastSec = m; everySecond(); }
   if (m - lastStatus >= 5000 && Serial && !statusPaused) { lastStatus = m; printStatus(); }
   delay(2);
 }
